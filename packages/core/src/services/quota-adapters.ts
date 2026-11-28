@@ -18,6 +18,18 @@ export interface ProviderQuotaResult {
   usedMonthlyBalance?: number;
   /** ISO timestamp at which the monthly window resets. */
   resetTimeMonthly?: string;
+  /** Precise key-level budget when the quota backend exposes one (LiteLLM
+   *  GET /key/info). `limit` is the enforced cap; `used`/`duration`/`resetAt`/
+   *  `currency` refine the window when the backend reports them. This is the
+   *  authoritative budget source — the same window is also mirrored into the
+   *  compatible balance/monthly fields for existing projections. */
+  keyBudget?: {
+    limit: number;
+    used?: number;
+    duration?: string;
+    resetAt?: string;
+    currency?: string;
+  };
 }
 
 export interface QuotaAdapter {
@@ -81,7 +93,8 @@ abstract class BaseQuotaAdapter implements QuotaAdapter {
       result.resetTime !== undefined ||
       result.limitMonthly !== undefined ||
       result.usedMonthlyBalance !== undefined ||
-      result.resetTimeMonthly !== undefined
+      result.resetTimeMonthly !== undefined ||
+      result.keyBudget !== undefined
     );
   }
 }
@@ -1305,6 +1318,169 @@ class LitellmUserBudgetQuotaAdapter extends BaseQuotaAdapter {
   }
 }
 
+// LiteLLM /key/info reports the budget of the key that authenticated the
+// request (response `{ "key": ..., "info": { spend, max_budget,
+// budget_duration, budget_reset_at, ... } }`). max_budget is the enforced
+// per-key cap; spend counts inside the current budget_duration window when
+// one is set. The result is exposed as the precise `keyBudget` source and
+// mirrored into the shared windows: monthly-family durations (30d/1mo/
+// monthly) land in the limitMonthly/usedMonthlyBalance/resetTimeMonthly
+// fields, and every duration also fills the general balance window so
+// existing projections (and the probe's budget-exhausted check) keep working.
+// No currency is presumed: only an explicitly configured quotaCurrency (e.g.
+// CNY) is reported, and the UI decides how to label anything else.
+const LITELLM_MONTHLY_DURATIONS = new Set(["30d", "1mo", "month", "monthly"]);
+
+function isMonthlyBudgetDuration(duration: string | undefined): boolean {
+  if (!duration) return false;
+  return LITELLM_MONTHLY_DURATIONS.has(duration.trim().toLowerCase());
+}
+
+export function parseLitellmKeyBudgetUsage(
+  payload: any,
+  currency?: string
+): ProviderQuotaResult | null {
+  const info =
+    payload && typeof payload === "object"
+      ? payload.info && typeof payload.info === "object"
+        ? payload.info
+        : payload
+      : null;
+  if (!info) return null;
+  // A missing/null/zero max_budget means no cap (unlimited or unconfigured)
+  // — projecting it would fabricate a budget window, so there is no data.
+  const maxBudget = parseOptionalNumber(info.max_budget);
+  if (maxBudget === undefined || maxBudget <= 0) return null;
+
+  const spend = parseOptionalNumber(info.spend);
+  const used = spend !== undefined && spend >= 0 ? spend : undefined;
+  const duration =
+    typeof info.budget_duration === "string" && info.budget_duration.trim()
+      ? info.budget_duration.trim()
+      : undefined;
+  // LiteLLM serializes unset fields as JSON null, but some responses use the
+  // string "None" — treat those as absent rather than a real duration.
+  const normalizedDuration =
+    duration && ["none", "null"].includes(duration.toLowerCase())
+      ? undefined
+      : duration;
+  const resetAt = [info.budget_reset_at, info.budgetResetAt].find(
+    (value): value is string =>
+      typeof value === "string" && Number.isFinite(Date.parse(value))
+  );
+  const explicitCurrency =
+    typeof currency === "string" && currency.trim() ? currency.trim() : undefined;
+
+  const result: ProviderQuotaResult = {
+    keyBudget: {
+      limit: maxBudget,
+      ...(used !== undefined ? { used } : {}),
+      ...(normalizedDuration !== undefined ? { duration: normalizedDuration } : {}),
+      ...(resetAt !== undefined ? { resetAt } : {}),
+      ...(explicitCurrency !== undefined ? { currency: explicitCurrency } : {}),
+    },
+  };
+
+  // Compatible general-balance projection (the enforced cap and the spend
+  // inside it), matching the user-budget projection above.
+  result.totalBalance = maxBudget;
+  if (used !== undefined) result.usedBalance = used;
+  if (explicitCurrency !== undefined) result.currency = explicitCurrency;
+
+  if (isMonthlyBudgetDuration(normalizedDuration)) {
+    // Monthly-family budget: 30d-compatible slots carry the window, and its
+    // reset time stays there — a monthly reset must not be relabeled as the
+    // 7d/general reset.
+    result.limitMonthly = maxBudget;
+    if (used !== undefined) result.usedMonthlyBalance = used;
+    if (resetAt !== undefined) result.resetTimeMonthly = resetAt;
+  } else if (resetAt !== undefined) {
+    result.resetTime7d = resetAt;
+  }
+
+  return result;
+}
+
+class LitellmKeyBudgetQuotaAdapter extends BaseQuotaAdapter {
+  async queryQuota(
+    provider: LLMProvider,
+    timeoutMs: number,
+    proxyUrl?: string
+  ): Promise<ProviderQuotaResult | null> {
+    // The key-info path authenticates with the provider's actual inference
+    // key, so the budget reported is always the key that routes traffic. A
+    // dedicated quota token must never be substituted here: it would report
+    // a different key's budget.
+    const apiKey = provider.apiKey?.trim();
+    if (!apiKey) return null;
+    let origin: string;
+    try {
+      origin = new URL(provider.baseUrl).origin;
+    } catch {
+      return null;
+    }
+    const record = provider as unknown as Record<string, unknown>;
+    const currency = [record.quotaCurrency, record.quota_currency].find(
+      (value): value is string =>
+        typeof value === "string" && value.trim().length > 0
+    );
+    const payload = await this.fetchKeyInfo(
+      origin,
+      apiKey,
+      timeoutMs,
+      proxyUrl
+    );
+    if (!payload) return null;
+    const result = parseLitellmKeyBudgetUsage(payload, currency);
+    return result && this.hasQuotaData(result) ? result : null;
+  }
+
+  /** GET {origin}/key/info with the inference key as the bearer. No `key`
+   *  query parameter is attached (it would look up another key's record),
+   *  and a redirect that leaves the relay origin is rejected so the bearer
+   *  key cannot leak to a cross-origin host. */
+  private async fetchKeyInfo(
+    origin: string,
+    apiKey: string,
+    timeoutMs: number,
+    proxyUrl?: string
+  ): Promise<any | null> {
+    const fetchOptions: RequestInit & { dispatcher?: unknown } = {
+      method: "GET",
+      redirect: "manual",
+      headers: {
+        Accept: "application/json",
+        // See BaseQuotaAdapter: identity avoids undici ProxyAgent gzip that
+        // would otherwise surface as a parse failure and a null quota result.
+        "Accept-Encoding": "identity",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      signal: AbortSignal.timeout(timeoutMs),
+    };
+
+    try {
+      if (proxyUrl) {
+        fetchOptions.dispatcher = getProxyDispatcher(proxyUrl);
+      }
+      let url = new URL("/key/info", origin);
+      for (let hop = 0; hop <= 5; hop++) {
+        const response = await fetch(url.href, fetchOptions);
+        if (response.ok) return await response.json();
+        await response.body?.cancel();
+        if (![301, 302, 303, 307, 308].includes(response.status)) return null;
+        const location = response.headers.get("location");
+        if (!location) return null;
+        url = new URL(location, url);
+        if (url.origin !== origin || url.username || url.password) return null;
+      }
+      return null;
+    } catch {
+      // Never log credentials — degrade to "no quota data" silently.
+      return null;
+    }
+  }
+}
+
 // ============================== one-api / new-api relays ==============================
 
 // one-api / new-api style relays implement the legacy OpenAI billing
@@ -1389,6 +1565,7 @@ const kimiCodingPlanQuotaAdapter = new KimiCodingPlanQuotaAdapter();
 const miniMaxCodingPlanQuotaAdapter = new MiniMaxCodingPlanQuotaAdapter();
 const volcengineCodingPlanQuotaAdapter = new VolcengineCodingPlanQuotaAdapter();
 const litellmUserBudgetQuotaAdapter = new LitellmUserBudgetQuotaAdapter();
+const litellmKeyBudgetQuotaAdapter = new LitellmKeyBudgetQuotaAdapter();
 const openAiBillingQuotaAdapter = new OpenAiBillingQuotaAdapter();
 
 export function getQuotaAdapter(baseUrl: string, provider?: LLMProvider): QuotaAdapter | null {
@@ -1396,11 +1573,14 @@ export function getQuotaAdapter(baseUrl: string, provider?: LLMProvider): QuotaA
   // have no fixed public hostname, so operators select the quota backend per
   // provider via quota_framework (values: litellm | newapi | oneapi; unknown
   // values fall through to hostname matching unchanged) or, for LiteLLM, via
-  // its quota_litellm_token / quotaLitellmToken config field.
+  // its quota_litellm_token / quotaLitellmToken config field. An explicit
+  // quota_framework=litellm opts into the key-info budget path (inference
+  // apiKey on /key/info) and takes precedence over quota_litellm_token's
+  // legacy /user/info user-budget path.
   const record = provider as unknown as Record<string, unknown> | undefined;
   const framework =
     typeof record?.quotaFramework === "string" ? record.quotaFramework.trim().toLowerCase() : "";
-  if (framework === "litellm") return litellmUserBudgetQuotaAdapter;
+  if (framework === "litellm") return litellmKeyBudgetQuotaAdapter;
   if (
     framework === "newapi" ||
     framework === "new-api" ||

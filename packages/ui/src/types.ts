@@ -423,7 +423,21 @@ export interface ProviderQuotaUsage {
   type30d?: 'rateLimit' | 'balance';
   /** Currency for balance display (e.g. "CNY", "USD") */
   currency?: string;
+  /** Key-scoped budget (e.g. a LiteLLM key's 30-day cap), kept separate from
+   *  the 5h/7d/30d slots so it is never rendered as a generic balance or
+   *  local token usage. Currency is absent when the endpoint declares none. */
+  keyBudget?: KeyBudgetUsage;
   stepPlan?: StepPlanQuotaSnapshot;
+}
+
+/** /api/providers/quota projection of ProviderQuotaResult.keyBudget. */
+export interface KeyBudgetUsage {
+  limit: number;
+  used?: number;
+  /** Upstream-declared window duration (e.g. "30d"), verbatim. */
+  duration?: string;
+  resetAt?: string;
+  currency?: string;
 }
 
 export interface ProviderQuotaResponse {

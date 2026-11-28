@@ -227,8 +227,15 @@ export interface LLMProvider {
   /** Optional quota backend framework for private relays without a fixed
    *  public hostname: 'litellm' | 'newapi' | 'oneapi' (hyphenated aliases
    *  accepted). Selects the matching quota adapter ahead of hostname
-   *  detection; unknown values are ignored. */
+   *  detection; unknown values are ignored. When set to 'litellm', the
+   *  key-info budget path (GET /key/info with the inference apiKey) is used
+   *  and takes precedence over quotaLitellmToken's /user/info path. */
   quotaFramework?: string;
+  /** Optional explicit currency code (e.g. 'CNY') for the provider's
+   *  quota/budget windows, set from config `quota_currency`. When unset,
+   *  adapters report no currency rather than presuming one — the UI decides
+   *  how to label an unknown currency. */
+  quotaCurrency?: string;
   transformer?: {
     [key: string]: {
       use?: Transformer[];
@@ -281,6 +288,8 @@ export interface ConfigProvider {
   quota_litellm_token?: string;
   /** Optional quota backend framework selector (litellm | newapi | oneapi) */
   quota_framework?: string;
+  /** Optional explicit currency code (e.g. CNY) for the provider's quota/budget windows */
+  quota_currency?: string;
   /** Control-plane credentials for Volcengine Coding Plan quota probes. */
   quotaAccessKey?: string;
   quotaSecretKey?: string;

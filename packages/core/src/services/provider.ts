@@ -117,6 +117,7 @@ export class ProviderService {
           quotaSecToken: (providerConfig as any).quota_sec_token,
           quotaLitellmToken: (providerConfig as any).quota_litellm_token,
           quotaFramework: (providerConfig as any).quota_framework,
+          quotaCurrency: (providerConfig as any).quota_currency,
           transformer: providerConfig.transformer ? transformer : undefined,
           cacheMode: providerConfig.cache_mode || 'exclusive',
           enabled: providerConfig.enabled !== false,

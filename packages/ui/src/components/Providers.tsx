@@ -1106,6 +1106,76 @@ export function Providers() {
                 </div>
               </div>
               )}
+              {/* Quota backend for private relays (quota_framework) and the
+                  display currency (quota_currency). Non-secret settings only:
+                  the API key above stays the only credential this form owns,
+                  and the LiteLLM personal access token (quota_litellm_token)
+                  is intentionally NOT editable here — it is a secret and is
+                  configured through the raw JSON editor if a relay needs it. */}
+              <div className="grid grid-cols-2 gap-3 rounded-lg border bg-slate-50/50 p-3">
+                <div className="space-y-2">
+                  <div className="flex items-center gap-1">
+                    <Label htmlFor="quota_framework">{t("providers.quota_framework")}</Label>
+                    <TooltipProvider>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <HelpCircle className="h-3.5 w-3.5 text-gray-400 cursor-help" />
+                        </TooltipTrigger>
+                        <TooltipContent side="top" className="max-w-xs text-xs">
+                          {t("providers.quota_framework_tooltip")}
+                        </TooltipContent>
+                      </Tooltip>
+                    </TooltipProvider>
+                  </div>
+                  <Select
+                    value={editingProvider.quota_framework || 'auto'}
+                    onValueChange={(val) =>
+                      handleProviderChange(
+                        editingProviderIndex,
+                        'quota_framework',
+                        val === 'auto' ? undefined : val
+                      )
+                    }
+                  >
+                    <SelectTrigger id="quota_framework" className="bg-white">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="auto">{t("providers.quota_framework_auto")}</SelectItem>
+                      <SelectItem value="litellm">litellm</SelectItem>
+                      <SelectItem value="newapi">newapi</SelectItem>
+                      <SelectItem value="oneapi">oneapi</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-2">
+                  <div className="flex items-center gap-1">
+                    <Label htmlFor="quota_currency">{t("providers.quota_currency")}</Label>
+                    <TooltipProvider>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <HelpCircle className="h-3.5 w-3.5 text-gray-400 cursor-help" />
+                        </TooltipTrigger>
+                        <TooltipContent side="top" className="max-w-xs text-xs">
+                          {t("providers.quota_currency_tooltip")}
+                        </TooltipContent>
+                      </Tooltip>
+                    </TooltipProvider>
+                  </div>
+                  <Input
+                    id="quota_currency"
+                    placeholder={t("providers.quota_currency_placeholder")}
+                    value={editingProvider.quota_currency || ''}
+                    onChange={(e) =>
+                      handleProviderChange(
+                        editingProviderIndex,
+                        'quota_currency',
+                        e.target.value.trim() ? e.target.value.trim().toUpperCase() : undefined
+                      )
+                    }
+                  />
+                </div>
+              </div>
               {/* Wakeup configuration */}
               <div className="space-y-4 rounded-lg border bg-slate-50/50 p-3">
                 <div className="flex items-center justify-between">

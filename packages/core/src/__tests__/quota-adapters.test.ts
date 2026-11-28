@@ -3,9 +3,14 @@ import {
   getQuotaAdapter,
   parseAliyunTokenPlanUsage,
   parseLitellmUserBudgetUsage,
+  parseLitellmKeyBudgetUsage,
   parseOneApiBillingUsage,
 } from "../services/quota-adapters";
 import type { LLMProvider } from "../types/llm";
+import { ProviderService } from "../services/provider";
+import { ActiveProbeService } from "../services/active-probe";
+import { ConfigService } from "../services/config";
+import { clearQuotaStore, getQuotaResult } from "../services/quota-store";
 
 // Tests for getQuotaAdapter hostname dispatch (no network) and the
 // AliyunTokenPlanQuotaAdapter request/parsing behaviour (network mocked).
@@ -879,6 +884,348 @@ describe("LitellmUserBudgetQuotaAdapter", () => {
       new Response(JSON.stringify({ user_id: "u1", user_info: { spend: 5 } }), { status: 200 })
     ) as unknown as typeof fetch;
     expect(await adapter.queryQuota(p, 1000)).toBeNull();
+  });
+});
+
+describe("parseLitellmKeyBudgetUsage", () => {
+  const RESET_AT = "2026-12-01T00:00:00Z";
+
+  it("maps a 30d key budget onto keyBudget plus the monthly and general windows", () => {
+    expect(
+      parseLitellmKeyBudgetUsage({
+        key: "sk-relay-key",
+        info: { spend: 3.25, max_budget: 100, budget_duration: "30d", budget_reset_at: RESET_AT },
+      })
+    ).toEqual({
+      keyBudget: { limit: 100, used: 3.25, duration: "30d", resetAt: RESET_AT },
+      totalBalance: 100,
+      usedBalance: 3.25,
+      limitMonthly: 100,
+      usedMonthlyBalance: 3.25,
+      resetTimeMonthly: RESET_AT,
+      // No currency is presumed without an explicit quotaCurrency.
+      currency: undefined,
+    });
+  });
+
+  it("maps 1mo/monthly variants case-insensitively", () => {
+    for (const duration of ["1mo", "Monthly", "1MO", "month"]) {
+      const result = parseLitellmKeyBudgetUsage({
+        info: { spend: 1, max_budget: 50, budget_duration: duration, budget_reset_at: RESET_AT },
+      });
+      expect(result!.limitMonthly).toBe(50);
+      expect(result!.resetTimeMonthly).toBe(RESET_AT);
+      // A monthly reset must not be relabeled as the 7d/general reset.
+      expect(result!.resetTime7d).toBeUndefined();
+    }
+  });
+
+  it("keeps non-monthly budgets out of the monthly slots", () => {
+    const result = parseLitellmKeyBudgetUsage({
+      info: { spend: 1, max_budget: 20, budget_duration: "7d", budget_reset_at: RESET_AT },
+    });
+    expect(result).toEqual({
+      keyBudget: { limit: 20, used: 1, duration: "7d", resetAt: RESET_AT },
+      totalBalance: 20,
+      usedBalance: 1,
+      resetTime7d: RESET_AT,
+    });
+    expect(result!.limitMonthly).toBeUndefined();
+    expect(result!.usedMonthlyBalance).toBeUndefined();
+  });
+
+  it("reports zero spend as a used value of 0", () => {
+    const result = parseLitellmKeyBudgetUsage({
+      info: { spend: 0, max_budget: 10, budget_duration: "1mo" },
+    });
+    expect(result).toEqual({
+      keyBudget: { limit: 10, used: 0, duration: "1mo" },
+      totalBalance: 10,
+      usedBalance: 0,
+      limitMonthly: 10,
+      usedMonthlyBalance: 0,
+    });
+  });
+
+  it("returns null for an empty or unlimited budget", () => {
+    // max_budget null/absent = unlimited or unconfigured — no fabricated window.
+    expect(parseLitellmKeyBudgetUsage(null)).toBeNull();
+    expect(parseLitellmKeyBudgetUsage({ info: { spend: 5 } })).toBeNull();
+    expect(parseLitellmKeyBudgetUsage({ info: { max_budget: null, spend: 5 } })).toBeNull();
+    expect(parseLitellmKeyBudgetUsage({ info: { max_budget: 0, spend: 0 } })).toBeNull();
+    expect(parseLitellmKeyBudgetUsage({ info: { max_budget: -1, spend: 0 } })).toBeNull();
+  });
+
+  it("tolerates a missing info envelope, absent fields and string 'None'", () => {
+    // Flat payload (no info envelope).
+    expect(parseLitellmKeyBudgetUsage({ max_budget: 10, spend: 2 })).toEqual({
+      keyBudget: { limit: 10, used: 2 },
+      totalBalance: 10,
+      usedBalance: 2,
+    });
+    // Invalid reset date and negative spend are dropped, not fabricated.
+    const dropped = parseLitellmKeyBudgetUsage({
+      info: { max_budget: 10, spend: -1, budget_reset_at: "not-a-date" },
+    });
+    expect(dropped).toEqual({
+      keyBudget: { limit: 10 },
+      totalBalance: 10,
+    });
+    // String "None" duration is treated as absent: no monthly projection.
+    const noneDuration = parseLitellmKeyBudgetUsage({
+      info: { max_budget: 10, spend: 2, budget_duration: "None" },
+    });
+    expect(noneDuration!.limitMonthly).toBeUndefined();
+    expect(noneDuration!.keyBudget!.duration).toBeUndefined();
+  });
+
+  it("reports the currency only when explicitly configured", () => {
+    const withCny = parseLitellmKeyBudgetUsage(
+      { info: { max_budget: 10, spend: 2, budget_duration: "1mo" } },
+      "  CNY  "
+    );
+    expect(withCny).toEqual({
+      keyBudget: { limit: 10, used: 2, duration: "1mo", currency: "CNY" },
+      totalBalance: 10,
+      usedBalance: 2,
+      currency: "CNY",
+      limitMonthly: 10,
+      usedMonthlyBalance: 2,
+    });
+    // Unknown currency passes through verbatim — no USD assumption either way.
+    const withUnknown = parseLitellmKeyBudgetUsage(
+      { info: { max_budget: 10 } },
+      "points"
+    );
+    expect(withUnknown!.currency).toBe("points");
+    expect(withUnknown!.keyBudget!.currency).toBe("points");
+  });
+});
+
+describe("LitellmKeyBudgetQuotaAdapter", () => {
+  const relay = "https://relay.example.com/v1/messages";
+
+  function keyProvider(overrides: Partial<LLMProvider> = {}): LLMProvider {
+    return makeProvider({
+      name: "relay",
+      baseUrl: relay,
+      apiKey: "  sk-inference-key  ",
+      quotaToken: undefined,
+      quotaFramework: "litellm",
+      ...overrides,
+    });
+  }
+
+  function keyInfoResponse() {
+    return new Response(
+      JSON.stringify({
+        key: "sk-relay-key",
+        info: {
+          token: "sk-relay-key-hash",
+          spend: 3.25,
+          max_budget: 100,
+          budget_duration: "30d",
+          budget_reset_at: "2026-12-01T00:00:00Z",
+        },
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
+  }
+
+  it("queries same-origin /key/info with the inference apiKey and no query key", async () => {
+    let capturedUrl: string | undefined;
+    let capturedInit: (RequestInit & { dispatcher?: unknown }) | undefined;
+    globalThis.fetch = vi.fn(async (url: any, init: any) => {
+      capturedUrl = String(url);
+      capturedInit = init;
+      return keyInfoResponse();
+    }) as any;
+
+    const p = keyProvider();
+    const adapter = getQuotaAdapter(p.baseUrl, p);
+    expect(adapter).not.toBeNull();
+    expect(adapter!.constructor.name).toBe("LitellmKeyBudgetQuotaAdapter");
+    const result = await adapter!.queryQuota(p, 1000);
+
+    // Same origin as the configured baseUrl, no ?key= parameter.
+    expect(capturedUrl).toBe("https://relay.example.com/key/info");
+    expect(capturedUrl).not.toContain("?");
+    expect(capturedInit!.method).toBe("GET");
+    const headers = capturedInit!.headers as Record<string, string>;
+    expect(headers.Authorization).toBe("Bearer sk-inference-key");
+    expect(headers["Accept-Encoding"]).toBe("identity");
+
+    expect(result).toEqual({
+      keyBudget: {
+        limit: 100,
+        used: 3.25,
+        duration: "30d",
+        resetAt: "2026-12-01T00:00:00Z",
+      },
+      totalBalance: 100,
+      usedBalance: 3.25,
+      limitMonthly: 100,
+      usedMonthlyBalance: 3.25,
+      resetTimeMonthly: "2026-12-01T00:00:00Z",
+    });
+    // No currency without an explicit quota_currency — never a presumed USD.
+    expect(result!.currency).toBeUndefined();
+    expect(result!.keyBudget!.currency).toBeUndefined();
+  });
+
+  it("never substitutes the dedicated quota token on the key-info path", async () => {
+    // A PAT configured alongside the explicit framework must not be used to
+    // query some other key's budget: the inference apiKey stays the bearer.
+    const fetchMock = vi.fn(async () => keyInfoResponse());
+    globalThis.fetch = fetchMock as any;
+    const p = keyProvider({ quotaLitellmToken: "pat-token" });
+    const adapter = getQuotaAdapter(p.baseUrl, p)!;
+    await adapter.queryQuota(p, 1000);
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(String(url)).toBe("https://relay.example.com/key/info");
+    expect((init.headers as Record<string, string>).Authorization).toBe("Bearer sk-inference-key");
+    expect((init.headers as Record<string, string>).Authorization).not.toContain("pat-token");
+  });
+
+  it("passes an explicitly configured quota_currency through to the result", async () => {
+    globalThis.fetch = vi.fn(async () => keyInfoResponse()) as any;
+    const p = keyProvider({ quotaCurrency: "CNY" });
+    const adapter = getQuotaAdapter(p.baseUrl, p)!;
+    const result = await adapter.queryQuota(p, 1000);
+    expect(result!.currency).toBe("CNY");
+    expect(result!.keyBudget!.currency).toBe("CNY");
+    expect(result!.limitMonthly).toBe(100);
+  });
+
+  it("checks every redirect before requesting it", async () => {
+    const redirected = vi.fn(async (url: string, init: RequestInit) => {
+      expect(init.redirect).toBe("manual");
+      if (url.endsWith("/key/info")) return Response.redirect(relay + "/next", 307);
+      return new Response(null, { status: 302, headers: { location: "//external.example.com/" } });
+    });
+    globalThis.fetch = redirected as any;
+    const p = keyProvider();
+    expect(await getQuotaAdapter(p.baseUrl, p)!.queryQuota(p, 1000)).toBeNull();
+    expect(redirected.mock.calls.map(([url]) => url)).toEqual([
+      "https://relay.example.com/key/info", relay + "/next",
+    ]);
+  });
+
+  it("follows relative same-origin redirects within the same timeout", async () => {
+    const redirected = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 308, headers: { location: "./budget" } }))
+      .mockResolvedValueOnce(keyInfoResponse());
+    globalThis.fetch = redirected;
+    const p = keyProvider();
+    expect((await getQuotaAdapter(p.baseUrl, p)!.queryQuota(p, 1000))?.keyBudget?.limit).toBe(100);
+    expect(redirected.mock.calls[1][0]).toBe("https://relay.example.com/key/budget");
+    expect(redirected.mock.calls[1][1]?.signal).toBe(redirected.mock.calls[0][1]?.signal);
+  });
+
+  it("returns null on relay rejection, bad JSON, or a missing apiKey", async () => {
+    globalThis.fetch = vi.fn(async () => new Response("{}", { status: 403 })) as any;
+    const p = keyProvider();
+    const adapter = getQuotaAdapter(p.baseUrl, p)!;
+    expect(await adapter.queryQuota(p, 1000)).toBeNull();
+
+    globalThis.fetch = vi.fn(async () => new Response("not json", { status: 200 })) as any;
+    expect(await adapter.queryQuota(p, 1000)).toBeNull();
+
+    // No inference apiKey — no key-info budget can be queried.
+    const fetchMock = vi.fn(async () => keyInfoResponse());
+    globalThis.fetch = fetchMock as any;
+    expect(await adapter.queryQuota(keyProvider({ apiKey: "" }), 1000)).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // A budget-less 200 (max_budget null = unlimited) is no data, not a zero.
+    globalThis.fetch = vi.fn(
+      async () => new Response(JSON.stringify({ info: { spend: 5, max_budget: null } }), { status: 200 })
+    ) as any;
+    expect(await adapter.queryQuota(p, 1000)).toBeNull();
+  });
+});
+
+describe("getQuotaAdapter LiteLLM precedence", () => {
+  const relay = "https://relay.example.com/v1/messages";
+
+  it("explicit quota_framework=litellm selects the key-info adapter over the token adapter", () => {
+    const frameworkOnly = makeProvider({
+      baseUrl: relay,
+      quotaToken: undefined,
+      quotaFramework: "litellm",
+    });
+    expect(getQuotaAdapter(relay, frameworkOnly)!.constructor.name).toBe("LitellmKeyBudgetQuotaAdapter");
+
+    // Both set: framework wins (key-info path with the inference apiKey).
+    const both = makeProvider({
+      baseUrl: relay,
+      quotaToken: undefined,
+      quotaFramework: "litellm",
+      quotaLitellmToken: "pat",
+    });
+    expect(getQuotaAdapter(relay, both)!.constructor.name).toBe("LitellmKeyBudgetQuotaAdapter");
+
+    // Token without an explicit framework keeps the legacy user-budget path.
+    const tokenOnly = makeProvider({
+      baseUrl: relay,
+      quotaToken: undefined,
+      quotaLitellmToken: "pat",
+    });
+    expect(getQuotaAdapter(relay, tokenOnly)!.constructor.name).toBe("LitellmUserBudgetQuotaAdapter");
+  });
+});
+
+describe("LiteLLM key-info config flows through the provider and probe chain", () => {
+  const CODING_BASE = "https://relay.example.com/v1/chat/completions";
+
+  it("normalizes quota_currency and carries the litellm fields into the stored quota result", async () => {
+    const entry = {
+      name: "litellm-relay",
+      api_base_url: CODING_BASE,
+      api_key: "sk-relay-key",
+      models: [],
+      quota_framework: "litellm",
+      quota_currency: "CNY",
+    };
+    const config = new ConfigService({ useJsonFile: false, initialConfig: { providers: [entry] } });
+    const providers = new ProviderService(config, {} as any, { info: vi.fn() });
+    const probe = new ActiveProbeService(
+      () => providers.getProviders(),
+      {},
+      undefined,
+      undefined,
+      (key: string) => config.get(key)
+    );
+    const registered = providers.getProvider(entry.name)!;
+    expect(registered.quotaFramework).toBe("litellm");
+    expect(registered.quotaCurrency).toBe("CNY");
+
+    globalThis.fetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          key: "sk-relay-key",
+          info: { spend: 3.25, max_budget: 100, budget_duration: "30d", budget_reset_at: "2026-12-01T00:00:00Z" },
+        }),
+        { status: 200 }
+      )
+    ) as any;
+    clearQuotaStore();
+    try {
+      await (probe as any).runQuotaProbe();
+      expect(getQuotaResult(entry.name)).toMatchObject({
+        keyBudget: { limit: 100, used: 3.25, duration: "30d", resetAt: "2026-12-01T00:00:00Z", currency: "CNY" },
+        limitMonthly: 100,
+        usedMonthlyBalance: 3.25,
+        totalBalance: 100,
+        usedBalance: 3.25,
+        currency: "CNY",
+      });
+      const [url, init] = (globalThis.fetch as any).mock.calls[0] as unknown as [string, RequestInit];
+      expect(String(url)).toBe("https://relay.example.com/key/info");
+      expect((init.headers as Record<string, string>).Authorization).toBe("Bearer sk-relay-key");
+    } finally {
+      clearQuotaStore();
+    }
   });
 });
 

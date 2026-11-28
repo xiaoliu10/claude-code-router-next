@@ -217,6 +217,88 @@ describe("managed runtime fetchQuota seam", () => {
     expect(quota.reset30d).toBe(future);
   });
 
+  it("projects keyBudget onto its own field and drops expired samples", async () => {
+    ({ server } = await buildAdminRuntime(configDir));
+    const past = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    const future = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+
+    // A live key budget (LiteLLM key 30-day cap) lands on the dedicated
+    // keyBudget field with used/limit/reset/currency verbatim — the 5h/7d/30d
+    // slots stay untouched so it is never misread as balance or local tokens.
+    (globalThis as any).__quotaFigures = {
+      keyBudget: { limit: 200, used: 46.5, duration: "30d", resetAt: future, currency: "CNY" },
+    };
+    resetPluginQuotaCache();
+    let res = await server.app.inject({ method: "GET", url: "/api/providers/quota" });
+    let quota = res.json().quotas.find((q: any) => q.provider === "fake-sub");
+    expect(quota.keyBudget).toEqual({
+      limit: 200,
+      used: 46.5,
+      duration: "30d",
+      resetAt: future,
+      currency: "CNY",
+    });
+    expect(quota.limit7d).toBeUndefined();
+    expect(quota.limit30d).toBeUndefined();
+    expect(quota.currency).toBeUndefined();
+
+    // The real LiteLLM key adapter also mirrors the cap into the shared
+    // windows (totalBalance/usedBalance/limitMonthly) for the probe's
+    // budget-exhaustion check. The projection must keep them out of the
+    // display slots — otherwise the same budget renders once per slot.
+    (globalThis as any).__quotaFigures = {
+      totalBalance: 200,
+      usedBalance: 46.5,
+      currency: "CNY",
+      limitMonthly: 200,
+      usedMonthlyBalance: 46.5,
+      resetTimeMonthly: future,
+      keyBudget: { limit: 200, used: 46.5, duration: "30d", resetAt: future, currency: "CNY" },
+    };
+    resetPluginQuotaCache();
+    res = await server.app.inject({ method: "GET", url: "/api/providers/quota" });
+    quota = res.json().quotas.find((q: any) => q.provider === "fake-sub");
+    expect(quota.keyBudget).toEqual({
+      limit: 200,
+      used: 46.5,
+      duration: "30d",
+      resetAt: future,
+      currency: "CNY",
+    });
+    expect(quota.limit7d).toBeUndefined();
+    expect(quota.used7d).toBe(0);
+    expect(quota.limit30d).toBeUndefined();
+    expect(quota.reset30d).toBeUndefined();
+
+    // An expired key-budget reset drops the sample: the window already rolled
+    // over, so its used figure must not render as a stale exhaustion.
+    (globalThis as any).__quotaFigures = {
+      keyBudget: { limit: 200, used: 200, resetAt: past },
+    };
+    resetPluginQuotaCache();
+    res = await server.app.inject({ method: "GET", url: "/api/providers/quota" });
+    quota = res.json().quotas.find((q: any) => q.provider === "fake-sub");
+    expect(quota.keyBudget).toBeUndefined();
+
+    // No currency is guessed: a budget without one stays unitless, and junk
+    // fields (non-positive limit, unparsable reset) never reach the response.
+    (globalThis as any).__quotaFigures = {
+      keyBudget: { limit: 50, used: 10, resetAt: "not-a-date" },
+    };
+    resetPluginQuotaCache();
+    res = await server.app.inject({ method: "GET", url: "/api/providers/quota" });
+    quota = res.json().quotas.find((q: any) => q.provider === "fake-sub");
+    expect(quota.keyBudget).toEqual({ limit: 50, used: 10, currency: undefined });
+
+    (globalThis as any).__quotaFigures = {
+      keyBudget: { limit: 0, used: 10 },
+    };
+    resetPluginQuotaCache();
+    res = await server.app.inject({ method: "GET", url: "/api/providers/quota" });
+    quota = res.json().quotas.find((q: any) => q.provider === "fake-sub");
+    expect(quota.keyBudget).toBeUndefined();
+  });
+
   it("serves the second UI request from the 60s TTL cache without polling again", async () => {
     ({ server } = await buildAdminRuntime(configDir));
 

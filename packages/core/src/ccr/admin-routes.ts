@@ -120,6 +120,26 @@ interface ProviderQuotaUsage {
   type30d?: 'rateLimit' | 'balance';
   /** Currency for balance display (e.g. "CNY", "USD") */
   currency?: string;
+  /** Key-scoped budget (e.g. a LiteLLM key's 30-day cap). Kept on its own
+   *  field — never folded into the 5h/7d/30d slots — so the UI can present it
+   *  as a key budget window instead of a generic balance or local token use. */
+  keyBudget?: KeyBudgetUsage;
+}
+
+/** Shape of ProviderQuotaResult.keyBudget emitted by quota adapters. The
+ *  route validates and re-projects it; currency is passed through verbatim
+ *  and never defaulted (an absent currency is rendered unitless, not CNY). */
+interface KeyBudgetUsage {
+  /** Hard cap of the key's budget window. */
+  limit: number;
+  /** Spend inside the current window, when the endpoint exposes it. */
+  used?: number;
+  /** Upstream-declared window duration (e.g. "30d"), verbatim. */
+  duration?: string;
+  /** ISO timestamp at which the window resets. */
+  resetAt?: string;
+  /** Currency code; absent means the figures carry no denomination. */
+  currency?: string;
 }
 
 function logProjectTakeoverSyncFailures(
@@ -1095,7 +1115,17 @@ export async function registerAdminRoutes(server: any, config: any): Promise<any
           quotaMap.set(stored.provider, quota);
         }
 
-        if (typeof stored.totalBalance === 'number') {
+        // When a key-scoped budget exists it is the single display source:
+        // the adapter also mirrors the same cap into totalBalance/
+        // limitMonthly for the probe's budget-exhaustion check, and
+        // projecting those here too would render the same budget once per
+        // slot (7d balance, 30d, key budget). The keyBudget row below is the
+        // authoritative display; the mirrors stop at the store.
+        const storedHasKeyBudget =
+          typeof (stored as { keyBudget?: unknown }).keyBudget === 'object' &&
+          (stored as { keyBudget?: unknown }).keyBudget !== null;
+
+        if (typeof stored.totalBalance === 'number' && !storedHasKeyBudget) {
           quota.limit7d = stored.totalBalance;
           // Only treat as currency balance when a currency is explicitly set;
           // otherwise display as percentage (e.g. token-quota weekly limits).
@@ -1114,7 +1144,7 @@ export async function registerAdminRoutes(server: any, config: any): Promise<any
             quota.used7d = 0;
             quota.limit7d = stored.totalBalance;
           }
-        } else if (typeof stored.usedBalance === 'number') {
+        } else if (typeof stored.usedBalance === 'number' && !storedHasKeyBudget) {
           quota.used7d = stored.usedBalance;
         }
 
@@ -1126,8 +1156,10 @@ export async function registerAdminRoutes(server: any, config: any): Promise<any
         // Monthly window (e.g. Volcengine Coding Plan's 30-day cap): same
         // percentage-vs-balance semantics as the 7d slot. An expired monthly
         // sample is dropped entirely — keeping its usage would show an
-        // exhausted window for a period that has already reset.
-        if (!storeReset30dExpired) {
+        // exhausted window for a period that has already reset. Suppressed
+        // when a keyBudget sample owns the display (its monthly mirror would
+        // duplicate the key budget row).
+        if (!storeReset30dExpired && !storedHasKeyBudget) {
           if (typeof stored.limitMonthly === 'number') {
             quota.limit30d = stored.limitMonthly;
             quota.type30d = stored.currency ? 'balance' : 'rateLimit';
@@ -1144,6 +1176,36 @@ export async function registerAdminRoutes(server: any, config: any): Promise<any
           }
           if (typeof stored.resetTimeMonthly === 'string') {
             quota.reset30d = stored.resetTimeMonthly;
+          }
+        }
+
+        // Key-scoped budget (ProviderQuotaResult.keyBudget): projected onto
+        // its own field, never the 5h/7d/30d slots, so a LiteLLM key's 30-day
+        // cap cannot be misread as a generic balance or local token usage.
+        // Same staleness rule as the monthly window: an expired reset drops
+        // the whole sample; currency is passed through and never defaulted.
+        const storedKeyBudget = (stored as { keyBudget?: unknown }).keyBudget;
+        if (storedKeyBudget && typeof storedKeyBudget === 'object') {
+          const kb = storedKeyBudget as Record<string, unknown>;
+          const kbLimit = typeof kb.limit === 'number' && Number.isFinite(kb.limit) && kb.limit > 0
+            ? kb.limit
+            : undefined;
+          const kbReset = typeof kb.resetAt === 'string' && Number.isFinite(Date.parse(kb.resetAt))
+            ? kb.resetAt
+            : undefined;
+          const kbResetExpired = isQuotaWindowExpired(
+            kbReset !== undefined ? Date.parse(kbReset) / 1000 : undefined
+          );
+          if (kbLimit !== undefined && !kbResetExpired) {
+            quota.keyBudget = {
+              limit: kbLimit,
+              used: typeof kb.used === 'number' && Number.isFinite(kb.used) && kb.used >= 0
+                ? kb.used
+                : undefined,
+              duration: typeof kb.duration === 'string' && kb.duration ? kb.duration : undefined,
+              resetAt: kbReset,
+              currency: typeof kb.currency === 'string' && kb.currency ? kb.currency : undefined,
+            };
           }
         }
 

@@ -110,6 +110,20 @@ test("describeWindow combines used/remaining/reset text and states missing data 
   assert.equal(Q.describeWindow(null), "暂无数据")
 })
 
+test("key budget window renders used/limit/remaining and reset without guessing a currency", () => {
+  const now = new Date(2026, 10, 17, 14, 0, 0).getTime()
+  // The Rust projection hands the key-budget window down as a normal
+  // QuotaWindow: label states the window (e.g. 30 天), CNY renders as 元.
+  const cny = { label: "Key 预算（30 天）", used: 46.5, limit: 200, remaining: 153.5, unit: "元", resetAt: new Date(2026, 11, 1, 0, 0).toISOString() }
+  const text = Q.describeWindow(cny, now)
+  assert.ok(text.includes("已用 46.5 / 200 元"))
+  assert.ok(text.includes("重置 12月1日 00:00"))
+  // No currency declared — the figures stay unitless, never a guessed 元/¥.
+  const bare = { label: "Key 预算", used: 46.5, limit: 200, remaining: 153.5, unit: null, resetAt: null }
+  assert.ok(Q.describeWindow(bare, now).includes("已用 46.5 / 200"))
+  assert.equal(Math.round(Q.computePercent(cny)), 23)
+})
+
 test("normalizeSnapshot whitelists fields: credential-like unknown fields never reach render data", () => {
   const s = Q.normalizeSnapshot({
     providers: [{
