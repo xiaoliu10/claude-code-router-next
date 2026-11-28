@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [2.3.2443] - 2026-11-28
+
+### English
+
+CCR Desktop 0.1.7 adds LiteLLM per-key budget and CNY support. A LiteLLM relay provider can be configured to report the budget and spend of its own API key rather than only the user budget, and the quota display currency is configurable (CNY or USD), shown with the matching symbol on the provider quota cards in the web console and the desktop control center. Windows x64 Desktop 0.1.7 is available as a signed update to 0.1.6.
+
+### 中文
+
+CCR Desktop 0.1.7 新增 LiteLLM 按 key 预算与人民币支持。LiteLLM 中转供应商可配置为上报所设 API key 自身的预算与已用额度，而不再只有用户预算；额度显示币种可配置（人民币或美元），网页控制台与桌面控制中心的供应商额度卡片按所选币种以 ¥ / $ 显示。Windows x64 桌面客户端 0.1.7 提供从 0.1.6 升级的签名更新。
+
 ## [2.3.2442] - 2026-11-27
 
 ### English

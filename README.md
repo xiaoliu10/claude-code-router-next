@@ -94,6 +94,7 @@ npm install -g @wengine-ai/claude-code-router-next@latest && ccr restart
 | 版本 | 发布内容 |
 | --- | --- |
 | **v2.3.2442** | CCR Desktop 0.1.6 支持搜索路由目标和回退模型、按名称查找转换器，以及按客户端、供应商和模型组合筛选用量。每日用量柱状图随窗口宽度换行。切换窗口时保留正在编辑的供应商配置。 |
+| **v2.3.2443** | CCR Desktop 0.1.7 新增 LiteLLM 按 key 预算与人民币支持。LiteLLM 中转供应商可配置为上报所设 API key 自身的预算与已用额度，而不再只有用户预算；额度显示币种可配置（人民币或美元），网页控制台与桌面控制中心的供应商额度卡片按所选币种以 ¥ / $ 显示。Windows x64 桌面客户端 0.1.7 提供从 0.1.6 升级的签名更新。 |
 | **v2.3.2441** | CCR Desktop 0.1.5 和 Codex 插件 1.0.17 支持在 Codex 订阅卡片确认重置用量。桌面用量面板恢复历史汇总与每日图表，调用记录支持浮动横向滚动条。网页用量页支持每日与按模型切换、自然日筛选，以及最多 50 项的模型排行。 |
 | **v2.3.2440** | Windows x64 桌面客户端 0.1.4 提供从 0.1.3 升级的签名更新。在设置里检查更新后，点击「立即更新」即可安装。 |
 | **v2.3.2439** | Windows x64 版 CCR Desktop 0.1.3 新增签名更新。首次需要手动安装，之后控制中心可检查新版，并提示下载安装。 |
@@ -102,7 +103,6 @@ npm install -g @wengine-ai/claude-code-router-next@latest && ccr restart
 | **v2.3.2436** | Agy ACP 供应商支持工具调用：插件把调用方的工具通过只监听 127.0.0.1 的本地 MCP 服务发布给 agent，调用方收到 `tool_calls`，带回结果的后续请求续跑同一个 ACP 回合；agent 不执行任何工具，桥的凭据只传给 agent 子进程。卡片补全连接/断开/模型同步/模型隐藏闭环，并支持 agy 首次使用自动安装与 Google 账号登录。用量记录保留上游稳定错误码，Chat Completions 的最终结果按实际服务方记入。 |
 | **v2.3.2435** | 修复流式 Chat 请求启用用量统计时被 Codex 拒绝的问题。CCR 转为 Responses 请求时会移除 Chat 专用的 include_usage 字段。 |
 | **v2.3.2434** | Chat Completions 按模型族配置切换备用通道。Anthropic 备用通道返回标准 Chat 格式，调用记录按实际服务方记入最终结果。带工具的模型族请求会跳过纯文本 Agy ACP。 |
-| **v2.3.2433** | <ul><li>**桌面控制中心套件**：菜单栏全供应商额度面板（K/M/B + 焦点看门狗防卡死）、独立本地控制中心与内置网关运行时、项目配置页（按项目路由/别名/客户端接管）。</li><li>**桌面用量分析**：缓存感知有效输入总 tokens（不重复计数）、模型/提供方/日期缓存列、纯 CSS 图表、分页调用记录（成功率/TTFT/速度）。</li><li>**火山 Coding Plan 配额**（AK/SK 本地凭证面板 + SigV4 适配）；**Kimi 5h 窗口恢复**（上游缺 remaining 时不再消失）。</li><li>**Codex 套餐升级配额恢复 + UI HTML 协商缓存 + 卡片确认居中模态 + 冷却中同步模型可点**；插件：codex 1.0.14 / kiro 0.1.3 / workbuddy 1.0.3 / gemini-oauth 1.0.14。</li></ul> |
 
 > 仅保留最近 10 个版本，更早版本的发布摘要见 [CHANGELOG-archive.md](./CHANGELOG-archive.md)，完整详细变更记录见 [CHANGELOG.md](./CHANGELOG.md)。
 
