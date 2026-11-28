@@ -1097,31 +1097,29 @@ describe("LitellmKeyBudgetQuotaAdapter", () => {
     expect(result!.limitMonthly).toBe(100);
   });
 
-  it("rejects cross-origin redirects without following them with the bearer", async () => {
-    const redirected = {
-      ok: true,
-      redirected: true,
-      url: "https://sso.evil.example.com/key/info",
-      json: async () => ({ info: { max_budget: 10, spend: 1 } }),
-    };
-    globalThis.fetch = vi.fn(async () => redirected) as any;
+  it("checks every redirect before requesting it", async () => {
+    const redirected = vi.fn(async (url: string, init: RequestInit) => {
+      expect(init.redirect).toBe("manual");
+      if (url.endsWith("/key/info")) return Response.redirect(relay + "/next", 307);
+      return new Response(null, { status: 302, headers: { location: "//external.example.com/" } });
+    });
+    globalThis.fetch = redirected as any;
     const p = keyProvider();
-    const adapter = getQuotaAdapter(p.baseUrl, p)!;
-    expect(await adapter.queryQuota(p, 1000)).toBeNull();
+    expect(await getQuotaAdapter(p.baseUrl, p)!.queryQuota(p, 1000)).toBeNull();
+    expect(redirected.mock.calls.map(([url]) => url)).toEqual([
+      "https://relay.example.com/key/info", relay + "/next",
+    ]);
   });
 
-  it("accepts same-origin redirects", async () => {
-    const redirected = {
-      ok: true,
-      redirected: true,
-      url: "https://relay.example.com/key/info/",
-      json: async () => ({ info: { max_budget: 10, spend: 1, budget_duration: "30d" } }),
-    };
-    globalThis.fetch = vi.fn(async () => redirected) as any;
+  it("follows relative same-origin redirects within the same timeout", async () => {
+    const redirected = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 308, headers: { location: "./budget" } }))
+      .mockResolvedValueOnce(keyInfoResponse());
+    globalThis.fetch = redirected;
     const p = keyProvider();
-    const adapter = getQuotaAdapter(p.baseUrl, p)!;
-    const result = await adapter.queryQuota(p, 1000);
-    expect(result!.keyBudget).toEqual({ limit: 10, used: 1, duration: "30d" });
+    expect((await getQuotaAdapter(p.baseUrl, p)!.queryQuota(p, 1000))?.keyBudget?.limit).toBe(100);
+    expect(redirected.mock.calls[1][0]).toBe("https://relay.example.com/key/budget");
+    expect(redirected.mock.calls[1][1]?.signal).toBe(redirected.mock.calls[0][1]?.signal);
   });
 
   it("returns null on relay rejection, bad JSON, or a missing apiKey", async () => {

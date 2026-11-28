@@ -141,6 +141,7 @@
     "quota_balance": "余额",
     "quota_reset": "重置：{{time}}",
     "quota_key_budget": "Key 预算",
+    "quota_key_budget_limit": "上限 {{limit}}",
     "quota_key_budget_window": "Key 预算（{{duration}}）",
     "quota_key_budget_line": "已用 {{used}} / {{limit}} · 剩余 {{remaining}}",
     "step_plan": {

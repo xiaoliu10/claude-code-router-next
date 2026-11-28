@@ -141,6 +141,7 @@
     "quota_balance": "Balance",
     "quota_reset": "Reset: {{time}}",
     "quota_key_budget": "Key budget",
+    "quota_key_budget_limit": "Limit {{limit}}",
     "quota_key_budget_window": "Key budget ({{duration}})",
     "quota_key_budget_line": "Used {{used}} / {{limit}} · remaining {{remaining}}",
     "step_plan": {

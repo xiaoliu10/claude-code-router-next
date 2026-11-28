@@ -392,10 +392,9 @@ function KeyBudgetBar({
     ? t("providers.quota_key_budget_window", { duration: durationLabel })
     : t("providers.quota_key_budget");
 
-  const used = typeof budget.used === "number" && budget.used >= 0 ? budget.used : 0;
+  const used = typeof budget.used === "number" && budget.used >= 0 ? budget.used : undefined;
   const limit = budget.limit > 0 ? budget.limit : 0;
-  const remaining = Math.max(0, limit - used);
-  const percentage = limit > 0 ? Math.min(100, (used / limit) * 100) : 0;
+  const percentage = used !== undefined && limit > 0 ? Math.min(100, (used / limit) * 100) : 0;
 
   let barColor = 'bg-emerald-500';
   let textColor = 'text-emerald-500';
@@ -412,12 +411,14 @@ function KeyBudgetBar({
       <div className="flex-1 h-2 bg-white/10 rounded-full overflow-hidden">
         <div
           className={`h-full rounded-full ${barColor} transition-all duration-300 shadow-sm`}
-          style={{ width: `${Math.max(2, percentage)}%` }}
+          style={{ width: `${percentage}%` }}
         />
       </div>
       <div className="flex flex-col items-end shrink-0 min-w-[140px]">
         <span className={`text-right tabular-nums font-bold ${textColor}`}>
-          {t("providers.quota_key_budget_line", { used: fmt(used), limit: fmt(limit), remaining: fmt(remaining) })}
+          {used === undefined
+            ? t("providers.quota_key_budget_limit", { limit: fmt(limit) })
+            : t("providers.quota_key_budget_line", { used: fmt(used), limit: fmt(limit), remaining: fmt(Math.max(0, limit - used)) })}
         </span>
         {budget.resetAt && (
           <span className="text-[9px] text-muted-foreground/50 leading-none mt-0.5">

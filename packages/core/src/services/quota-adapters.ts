@@ -1447,7 +1447,7 @@ class LitellmKeyBudgetQuotaAdapter extends BaseQuotaAdapter {
   ): Promise<any | null> {
     const fetchOptions: RequestInit & { dispatcher?: unknown } = {
       method: "GET",
-      redirect: "follow",
+      redirect: "manual",
       headers: {
         Accept: "application/json",
         // See BaseQuotaAdapter: identity avoids undici ProxyAgent gzip that
@@ -1462,16 +1462,18 @@ class LitellmKeyBudgetQuotaAdapter extends BaseQuotaAdapter {
       if (proxyUrl) {
         fetchOptions.dispatcher = getProxyDispatcher(proxyUrl);
       }
-      const response = await fetch(origin + "/key/info", fetchOptions);
-      if (!response.ok) return null;
-      if (response.redirected) {
-        try {
-          if (new URL(response.url).origin !== origin) return null;
-        } catch {
-          return null;
-        }
+      let url = new URL("/key/info", origin);
+      for (let hop = 0; hop <= 5; hop++) {
+        const response = await fetch(url.href, fetchOptions);
+        if (response.ok) return await response.json();
+        await response.body?.cancel();
+        if (![301, 302, 303, 307, 308].includes(response.status)) return null;
+        const location = response.headers.get("location");
+        if (!location) return null;
+        url = new URL(location, url);
+        if (url.origin !== origin || url.username || url.password) return null;
       }
-      return await response.json();
+      return null;
     } catch {
       // Never log credentials — degrade to "no quota data" silently.
       return null;
