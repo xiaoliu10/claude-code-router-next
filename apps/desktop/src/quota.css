@@ -129,6 +129,7 @@ body {
 .tab:hover { color: var(--text); background: var(--border); }
 .tab[aria-selected="true"] { background: var(--accent); color: var(--on-accent); box-shadow: 0 1px 2px var(--shadow); }
 .tab:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.tab[aria-selected="true"]:focus-visible { outline-color: var(--on-accent); }
 
 .panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .panel-head { display: flex; align-items: baseline; gap: 8px; padding: 0 14px; }
