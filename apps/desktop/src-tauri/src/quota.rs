@@ -482,8 +482,12 @@ async fn refresh(
                             return project_step_plan(row, raw);
                         }
                     } else {
-                        row.windows =
+                        let mut windows =
                             project_aggregate_windows(quota, entry.local_limits, entry.coding_plan);
+                        if let Some(key) = project_key_budget(quota) {
+                            windows.push(key);
+                        }
+                        row.windows = windows;
                     }
                 }
                 let has_data = row.windows.iter().any(|window| window.limit.is_some());
@@ -704,6 +708,50 @@ fn project_aggregate_windows(
             Some(measured(label.into(), used, limit, unit, reset(raw_reset)))
         })
         .collect()
+}
+/// Key-scoped budget (`/api/providers/quota` keyBudget, e.g. a LiteLLM key's
+/// 30-day cap). Appended as its own window after the 5h/7d/30d slots so it is
+/// never read as a generic balance or local token usage. Same staleness rule
+/// as the 30d slot: an expired reset drops the whole sample. No currency is
+/// guessed — an undeclared currency stays unitless, CNY renders as 元.
+fn project_key_budget(value: &Value) -> Option<QuotaWindow> {
+    let budget = &value["keyBudget"];
+    if !budget.is_object() {
+        return None;
+    }
+    if !live(&budget["resetAt"]) {
+        return None;
+    }
+    let limit = number(&budget["limit"]).filter(|n| *n > 0.0)?;
+    let used = number(&budget["used"]);
+    let unit = budget["currency"]
+        .as_str()
+        .filter(|s| s.len() == 3 && s.bytes().all(|c| c.is_ascii_uppercase()))
+        .map(|code| if code == "CNY" { "元".to_owned() } else { code.to_owned() });
+    let duration = budget["duration"]
+        .as_str()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .and_then(|d| {
+            // Common budget_duration spellings map to the shared period label;
+            // anything else is shown verbatim, never guessed.
+            match d.to_ascii_lowercase().as_str() {
+                "30d" | "30days" | "1mo" | "1month" => Some("30 天".to_owned()),
+                "7d" | "7days" | "1w" => Some("7 天".to_owned()),
+                _ => Some(d.to_owned()),
+            }
+        });
+    let label = match duration {
+        Some(d) => format!("Key 预算（{d}）"),
+        None => "Key 预算".to_owned(),
+    };
+    Some(measured(
+        label,
+        used,
+        limit,
+        unit,
+        reset(&budget["resetAt"]),
+    ))
 }
 fn adapter_windows(adapter: Adapter, value: &Value) -> Vec<QuotaWindow> {
     match adapter {
@@ -1250,6 +1298,59 @@ mod tests {
         assert!(
             adapter_windows(Adapter::Codex, &json!({"primary":{"windowSeconds":18000}})).is_empty()
         );
+    }
+    #[tokio::test]
+    async fn key_budget_projects_as_its_own_window_with_explicit_semantics() {
+        // A live LiteLLM-style key budget: own label stating the window
+        // duration, used/limit/remaining, reset, and CNY as 元 — never folded
+        // into the 5h/7d/30d slots or the generic 余额 row.
+        let future = "2100-01-01T00:00:00Z";
+        let kb = project_key_budget(&json!({
+            "keyBudget": {"limit": 200.0, "used": 46.5, "duration": "30d", "resetAt": future, "currency": "CNY"}
+        }))
+        .expect("live key budget must project");
+        assert_eq!(kb.label, "Key 预算（30 天）");
+        assert_eq!(kb.used, Some(46.5));
+        assert_eq!(kb.limit, Some(200.0));
+        assert_eq!(kb.remaining, Some(153.5));
+        assert_eq!(kb.unit.as_deref(), Some("元"));
+        assert_eq!(kb.reset_at.as_deref(), Some(future));
+
+        // No currency is guessed: an undeclared currency stays unitless.
+        let bare = project_key_budget(&json!({"keyBudget": {"limit": 50.0, "used": 10.0}})).unwrap();
+        assert_eq!(bare.unit, None);
+        assert_eq!(bare.label, "Key 预算");
+
+        // Unknown durations pass through verbatim instead of being guessed.
+        let odd = project_key_budget(&json!({"keyBudget": {"limit": 50.0, "duration": "90d"}})).unwrap();
+        assert_eq!(odd.label, "Key 预算（90d）");
+
+        // An expired reset drops the sample: the window already rolled over.
+        assert!(project_key_budget(&json!({
+            "keyBudget": {"limit": 200.0, "used": 200.0, "resetAt": "2000-01-01T00:00:00Z"}
+        }))
+        .is_none());
+        // Non-positive limits and non-object payloads never project.
+        assert!(project_key_budget(&json!({"keyBudget": {"limit": 0.0}})).is_none());
+        assert!(project_key_budget(&json!({"keyBudget": "junk"})).is_none());
+        assert!(project_key_budget(&json!({})).is_none());
+
+        // End-to-end through the aggregate route: the key budget window rides
+        // after the named slots and alone makes the card Ready.
+        let config = json!({"Providers":[{"name":"relay"}]});
+        let row = json!({"provider":"relay", "keyBudget": {"limit": 200.0, "used": 46.5, "duration": "30d", "resetAt": future, "currency": "CNY"}});
+        let mock = Mock::new(
+            config,
+            vec![("GET /api/providers/quota HTTP/1.1".into(), 200, json!({"quotas":[row]}))],
+        );
+        let snapshot = QuotaService::new(Some(mock.client.clone()))
+            .snapshot(None)
+            .await
+            .unwrap();
+        assert_eq!(snapshot.providers[0].status, QuotaStatus::Ready);
+        assert_eq!(snapshot.providers[0].windows.len(), 1);
+        assert_eq!(snapshot.providers[0].windows[0].label, "Key 预算（30 天）");
+        mock.finish().await;
     }
     #[test]
     fn exact_plugin_fixtures_preserve_units_pools_and_plan_sources() {

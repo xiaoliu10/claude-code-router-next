@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { StepPlanQuotaCard } from "./StepPlanQuotaCard";
-import type { Provider, ProviderHealthState, ProviderProbeTelemetry, ProviderQuotaUsage } from "@/types";
+import type { Provider, ProviderHealthState, ProviderProbeTelemetry, ProviderQuotaUsage, KeyBudgetUsage } from "@/types";
 import { formatFailureTime, isFailureStale } from "@/utils/provider-health-display";
 
 interface ProviderListProps {
@@ -368,6 +368,67 @@ function QuotaProgressBar({
   );
 }
 
+// Key-scoped budget row (e.g. a LiteLLM key's 30-day cap). Rendered on its
+// own line, never through the 5h/7d/30d slots, so a key budget cannot be
+// misread as a generic balance or local token usage. Figures without a
+// declared currency stay unitless — the currency is never guessed.
+function KeyBudgetBar({
+  budget,
+  t,
+}: {
+  budget: KeyBudgetUsage;
+  t: (key: string, options?: Record<string, unknown>) => string;
+}) {
+  const durationLabel = (() => {
+    const d = (budget.duration || "").trim().toLowerCase();
+    // Common budget_duration spellings; anything else is shown verbatim so an
+    // unknown upstream duration is passed through, never guessed.
+    if (d === "30d" || d === "30days" || d === "1mo" || d === "1month") return t("providers.quota_30d");
+    if (d === "7d" || d === "7days" || d === "1w") return t("providers.quota_7d");
+    if (d) return budget.duration!.trim();
+    return undefined;
+  })();
+  const label = durationLabel
+    ? t("providers.quota_key_budget_window", { duration: durationLabel })
+    : t("providers.quota_key_budget");
+
+  const used = typeof budget.used === "number" && budget.used >= 0 ? budget.used : 0;
+  const limit = budget.limit > 0 ? budget.limit : 0;
+  const remaining = Math.max(0, limit - used);
+  const percentage = limit > 0 ? Math.min(100, (used / limit) * 100) : 0;
+
+  let barColor = 'bg-emerald-500';
+  let textColor = 'text-emerald-500';
+  if (percentage >= 90) { barColor = 'bg-red-500'; textColor = 'text-red-500'; }
+  else if (percentage >= 70) { barColor = 'bg-amber-500'; textColor = 'text-amber-500'; }
+
+  const symbol = budget.currency === 'CNY' ? '¥' : budget.currency === 'USD' ? '$' : '';
+  const suffix = !symbol && budget.currency ? ` ${budget.currency}` : '';
+  const fmt = (n: number) => `${symbol}${n.toFixed(2)}${suffix}`;
+
+  return (
+    <div className="flex items-center gap-2 text-xs text-muted-foreground/80">
+      <span className="w-12 shrink-0 font-medium">{label}</span>
+      <div className="flex-1 h-2 bg-white/10 rounded-full overflow-hidden">
+        <div
+          className={`h-full rounded-full ${barColor} transition-all duration-300 shadow-sm`}
+          style={{ width: `${Math.max(2, percentage)}%` }}
+        />
+      </div>
+      <div className="flex flex-col items-end shrink-0 min-w-[140px]">
+        <span className={`text-right tabular-nums font-bold ${textColor}`}>
+          {t("providers.quota_key_budget_line", { used: fmt(used), limit: fmt(limit), remaining: fmt(remaining) })}
+        </span>
+        {budget.resetAt && (
+          <span className="text-[9px] text-muted-foreground/50 leading-none mt-0.5">
+            {t("providers.quota_reset", { time: formatResetTime(budget.resetAt) })}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function ProviderList({ providers, providerIds, healthStates, quotaUsages, probeTelemetry, onEdit, onRemove, onToggle, onProbe, probingProviders, proxyUrl, proxyGlobalEnabled, saving, onProxyToggle, onReorder }: ProviderListProps) {
   const { t } = useTranslation();
   const dragEnabled = !!onReorder;
@@ -452,7 +513,7 @@ export function ProviderList({ providers, providerIds, healthStates, quotaUsages
                 </div>
               )}
               
-              {quota && !quota.stepPlan && (quota.used5h > 0 || quota.used7d > 0 || (quota.used30d ?? 0) > 0 || quota.limit5h !== undefined || quota.limit7d !== undefined || quota.limit30d !== undefined) && (
+              {quota && !quota.stepPlan && (quota.used5h > 0 || quota.used7d > 0 || (quota.used30d ?? 0) > 0 || quota.limit5h !== undefined || quota.limit7d !== undefined || quota.limit30d !== undefined || quota.keyBudget !== undefined) && (
                 <div className="space-y-2 py-1 max-w-md">
                   <QuotaProgressBar
                     label={quota.type5h === 'balance' ? t("providers.quota_balance") : t("providers.quota_5h")}
@@ -482,6 +543,9 @@ export function ProviderList({ providers, providerIds, healthStates, quotaUsages
                       currency={quota.currency}
                       t={t}
                     />
+                  )}
+                  {quota.keyBudget && (
+                    <KeyBudgetBar budget={quota.keyBudget} t={t} />
                   )}
                 </div>
               )}
