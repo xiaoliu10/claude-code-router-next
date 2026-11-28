@@ -1,0 +1,36 @@
+/* Light Deep Nebula palette from packages/ui/src/index.css. Both desktop views
+   share quota.html; connection help uses this palette independently. */
+:root {
+  color-scheme: light;
+  --bg: oklch(0.98 0.01 260);
+  --surface: oklch(1 0 0 / 70%);
+  --popover: oklch(0.99 0.005 260);
+  --surface-hover: oklch(0.95 0.02 260);
+  --secondary: oklch(0.92 0.03 260);
+  --border: oklch(0.7 0.05 260 / 40%);
+  --border-strong: oklch(0.5 0.05 260 / 65%);
+  --text: oklch(0.2 0.05 260);
+  --text-2: oklch(0.3 0.1 260);
+  --text-3: oklch(0.5 0.05 260);
+  --accent: oklch(0.55 0.25 260);
+  --accent-deep: oklch(0.4 0.15 260);
+  --on-accent: oklch(0.98 0.01 260);
+  --accent-soft: oklch(0.92 0.05 260);
+  --ring: var(--accent);
+  --ok: #166534;
+  --warn: #854d0e;
+  --warn-dot: #a16207;
+  --warn-bg: #fefce8;
+  --warn-border: #e8d594;
+  --danger: #b91c1c;
+  --danger-bg: #fef2f2;
+  --danger-border: #fecaca;
+  --meter-fill: #2563eb;
+  --chart: #60a5fa;
+  --chart-hover: #3b82f6;
+  --meter-track: oklch(0.92 0.03 260);
+  --shadow: oklch(0.3 0.1 260 / 9%);
+  --page-wash: radial-gradient(at 0% 0%, oklch(0.65 0.22 260 / 5%), transparent 50%),
+    radial-gradient(at 100% 100%, oklch(0.65 0.22 300 / 5%), transparent 50%);
+  accent-color: var(--accent);
+}
