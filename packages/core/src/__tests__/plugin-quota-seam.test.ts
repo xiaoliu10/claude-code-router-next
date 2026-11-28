@@ -242,6 +242,34 @@ describe("managed runtime fetchQuota seam", () => {
     expect(quota.limit30d).toBeUndefined();
     expect(quota.currency).toBeUndefined();
 
+    // The real LiteLLM key adapter also mirrors the cap into the shared
+    // windows (totalBalance/usedBalance/limitMonthly) for the probe's
+    // budget-exhaustion check. The projection must keep them out of the
+    // display slots — otherwise the same budget renders once per slot.
+    (globalThis as any).__quotaFigures = {
+      totalBalance: 200,
+      usedBalance: 46.5,
+      currency: "CNY",
+      limitMonthly: 200,
+      usedMonthlyBalance: 46.5,
+      resetTimeMonthly: future,
+      keyBudget: { limit: 200, used: 46.5, duration: "30d", resetAt: future, currency: "CNY" },
+    };
+    resetPluginQuotaCache();
+    res = await server.app.inject({ method: "GET", url: "/api/providers/quota" });
+    quota = res.json().quotas.find((q: any) => q.provider === "fake-sub");
+    expect(quota.keyBudget).toEqual({
+      limit: 200,
+      used: 46.5,
+      duration: "30d",
+      resetAt: future,
+      currency: "CNY",
+    });
+    expect(quota.limit7d).toBeUndefined();
+    expect(quota.used7d).toBe(0);
+    expect(quota.limit30d).toBeUndefined();
+    expect(quota.reset30d).toBeUndefined();
+
     // An expired key-budget reset drops the sample: the window already rolled
     // over, so its used figure must not render as a stale exhaustion.
     (globalThis as any).__quotaFigures = {

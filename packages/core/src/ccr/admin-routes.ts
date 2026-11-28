@@ -1115,7 +1115,17 @@ export async function registerAdminRoutes(server: any, config: any): Promise<any
           quotaMap.set(stored.provider, quota);
         }
 
-        if (typeof stored.totalBalance === 'number') {
+        // When a key-scoped budget exists it is the single display source:
+        // the adapter also mirrors the same cap into totalBalance/
+        // limitMonthly for the probe's budget-exhaustion check, and
+        // projecting those here too would render the same budget once per
+        // slot (7d balance, 30d, key budget). The keyBudget row below is the
+        // authoritative display; the mirrors stop at the store.
+        const storedHasKeyBudget =
+          typeof (stored as { keyBudget?: unknown }).keyBudget === 'object' &&
+          (stored as { keyBudget?: unknown }).keyBudget !== null;
+
+        if (typeof stored.totalBalance === 'number' && !storedHasKeyBudget) {
           quota.limit7d = stored.totalBalance;
           // Only treat as currency balance when a currency is explicitly set;
           // otherwise display as percentage (e.g. token-quota weekly limits).
@@ -1134,7 +1144,7 @@ export async function registerAdminRoutes(server: any, config: any): Promise<any
             quota.used7d = 0;
             quota.limit7d = stored.totalBalance;
           }
-        } else if (typeof stored.usedBalance === 'number') {
+        } else if (typeof stored.usedBalance === 'number' && !storedHasKeyBudget) {
           quota.used7d = stored.usedBalance;
         }
 
@@ -1146,8 +1156,10 @@ export async function registerAdminRoutes(server: any, config: any): Promise<any
         // Monthly window (e.g. Volcengine Coding Plan's 30-day cap): same
         // percentage-vs-balance semantics as the 7d slot. An expired monthly
         // sample is dropped entirely — keeping its usage would show an
-        // exhausted window for a period that has already reset.
-        if (!storeReset30dExpired) {
+        // exhausted window for a period that has already reset. Suppressed
+        // when a keyBudget sample owns the display (its monthly mirror would
+        // duplicate the key budget row).
+        if (!storeReset30dExpired && !storedHasKeyBudget) {
           if (typeof stored.limitMonthly === 'number') {
             quota.limit30d = stored.limitMonthly;
             quota.type30d = stored.currency ? 'balance' : 'rateLimit';
