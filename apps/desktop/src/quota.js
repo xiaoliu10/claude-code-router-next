@@ -96,6 +96,9 @@
     return {
       name: toStr(s.name) || '未命名提供方',
       enabled: s.enabled !== false,
+      // Plugin/preset-managed providers own their own lifecycle; the enable
+      // switch stays disabled for them. Default false keeps ordinary providers editable.
+      managed: s.managed === true,
       plan: toStr(s.plan),
       status: typeof s.status === 'string' ? s.status : null,
       message: toStr(s.message),
@@ -1548,8 +1551,8 @@
           { label: '五小时', used: null, limit: 60, remaining: 18, unit: '次', resetAt: h(1.2) }] },
         { name: 'gamma.example.com', enabled: false, plan: 'Team', status: 'ready', message: null, updatedAt: now - 15e3, windows: [
           { label: '每月', used: 5, limit: 200, remaining: 195, unit: '次', resetAt: new Date(now - 3600e3).toISOString() }] },
-        { name: 'delta.example.com', enabled: true, plan: null, status: 'unsupported', message: '该提供方未提供额度查询接口', windows: [], updatedAt: null },
-        { name: 'epsilon.example.com', enabled: true, plan: null, status: 'reauth', message: '登录已过期，请重新授权后查看额度', windows: [], updatedAt: null },
+        { name: 'delta.example.com', enabled: true, managed: false, plan: null, status: 'unsupported', message: '该提供方未提供额度查询接口', windows: [], updatedAt: null },
+        { name: 'epsilon.example.com', enabled: true, managed: true, plan: null, status: 'reauth', message: '登录已过期，请重新授权后查看额度', windows: [], updatedAt: null },
         { name: 'zeta.example.com', enabled: true, plan: null, status: 'cooling', message: '触发限流，冷却中', updatedAt: now - 20e3, windows: [
           { label: '五小时', used: 58, limit: 60, remaining: 2, unit: '次', resetAt: h(0.5) }] },
         { name: 'eta.example.com', enabled: true, plan: null, status: 'ready', message: null, updatedAt: null, windows: [
@@ -1620,6 +1623,14 @@
         return delay({ outcome: 'reset', windowsReset: 1, availableCount: 0 });
       }
       if (cmd === 'provider_transformers') return delay(copy(previewCatalog));
+      if (cmd === 'provider_set_enabled') {
+        if (typeof a.name !== 'string' || typeof a.enabled !== 'boolean') return Promise.reject(new Error('PROVIDER_INVALID'));
+        var target = quotaProviders.find(function (p) { return p.name === a.name; });
+        if (!target) return Promise.reject(new Error('PROVIDER_UNAVAILABLE'));
+        if (target.managed === true) return Promise.reject(new Error('PROVIDER_MANAGED'));
+        target.enabled = a.enabled;
+        return delay({ name: a.name });
+      }
       if (cmd === 'provider_get') {
         var detail = providerDetails.get(a.name);
         if (detail && detail.managed) return Promise.reject(new Error('PROVIDER_MANAGED'));
@@ -1850,6 +1861,18 @@
     var edit = el('button', 'btn card-edit', '编辑');
     edit.type = 'button';
     edit.setAttribute('aria-controls', 'provider-add-form');
+    // Enable/disable switch. Disabled for managed providers and while a
+    // toggle is in flight; state is mirrored from each quota snapshot.
+    var enableLabel = el('label', 'card-enable');
+    var enableInput = document.createElement('input');
+    enableInput.type = 'checkbox';
+    enableInput.className = 'switch';
+    enableInput.setAttribute('role', 'switch');
+    enableInput.setAttribute('data-enable', '1');
+    enableInput.setAttribute('aria-label', '启用或停用供应商');
+    var enableText = el('span', null, '启用');
+    enableLabel.appendChild(enableInput);
+    enableLabel.appendChild(enableText);
     var refresh = document.createElement('button');
     refresh.type = 'button';
     refresh.className = 'btn btn-icon card-refresh';
@@ -1857,6 +1880,7 @@
     refresh.appendChild(icon(REFRESH_PATHS));
     actions.appendChild(status);
     actions.appendChild(creds);
+    actions.appendChild(enableLabel);
     actions.appendChild(edit);
     actions.appendChild(refresh);
     head.appendChild(title);
@@ -1868,7 +1892,7 @@
     var credsPanel = buildCredsPanel();
     var loading = el('p', 'card-loading'); loading.hidden = true;
     li.appendChild(head); li.appendChild(message); li.appendChild(error); li.appendChild(credsNote); li.appendChild(windows); li.appendChild(credsPanel.root); li.appendChild(loading);
-    return { li: li, name: name, badges: badges, status: status, edit: edit, refresh: refresh, creds: creds, credsNote: credsNote, credsPanel: credsPanel.root, credsAk: credsPanel.ak, credsSk: credsPanel.sk, credsMsg: credsPanel.msg, credsSave: credsPanel.saveBtn, credsClear: credsPanel.clearBtn, credsCancel: credsPanel.cancelBtn, credsWasOpen: false, credsFlashStamp: null, message: message, error: error, windows: windows, loading: loading };
+    return { li: li, name: name, badges: badges, status: status, edit: edit, refresh: refresh, enableInput: enableInput, creds: creds, credsNote: credsNote, credsPanel: credsPanel.root, credsAk: credsPanel.ak, credsSk: credsPanel.sk, credsMsg: credsPanel.msg, credsSave: credsPanel.saveBtn, credsClear: credsPanel.clearBtn, credsCancel: credsPanel.cancelBtn, credsWasOpen: false, credsFlashStamp: null, message: message, error: error, windows: windows, loading: loading };
   }
 
   // Inline AK/SK editor in the client-confirm style; buttons are wired by
@@ -2630,6 +2654,11 @@
       var planName = plan ? plan.name || 'Step Plan' : p.plan;
       if (planName) refs.badges.appendChild(el('span', 'badge badge-plan', planName));
       if (!p.enabled) refs.badges.appendChild(el('span', 'badge badge-off', '已停用'));
+      refs.enableInput.checked = p.enabled !== false;
+      var enableManaged = p.managed === true;
+      refs.enableInput.disabled = enableManaged || row.loading;
+      refs.enableInput.title = enableManaged ? '系统托管的供应商请在对应插件卡片中管理' : (p.enabled !== false ? '点击停用该供应商' : '点击启用该供应商');
+      refs.enableInput.setAttribute('aria-checked', String(p.enabled !== false));
       if (row.stale) refs.badges.appendChild(el('span', 'badge badge-stale', '可能过期'));
       var meta = statusMeta(p.status);
       if (plan && plan.state === 'partial') meta = { label: '部分数据', tone: 'warn' };
@@ -3877,6 +3906,21 @@
         var name = providerCard.dataset.provider;
         var edit = target.closest('.card-edit');
         if (edit) { providerForm.edit(name, edit); return; }
+        var enableSwitch = target.closest('[data-enable]');
+        if (enableSwitch) {
+          var wanted = enableSwitch.checked;
+          enableSwitch.disabled = true;
+          invoke('provider_set_enabled', { name: name, enabled: wanted })
+            .then(function () { controller.refreshProvider(name); })
+            .catch(function (err) {
+              // Roll back the switch; the next snapshot remains authoritative.
+              enableSwitch.checked = !wanted;
+              enableSwitch.disabled = false;
+              var refs = cards.get(name);
+              if (refs) setBanner(refs.error, '操作失败：' + errorMessage(err), 'error');
+            });
+          return;
+        }
         if (!credentialsCtrl) return;
         if (target.closest('[data-creds-open]')) credentialsCtrl.open(name);
         else if (target.closest('[data-creds-cancel]')) credentialsCtrl.close();

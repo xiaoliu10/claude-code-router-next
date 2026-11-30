@@ -365,6 +365,9 @@ body {
 
 /* Coding Plan quota credentials: inline AK/SK editor on matching quota cards */
 .card-edit, .card-creds { padding: 2px 8px; font-size: 11.5px; }
+.card-enable { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--text-2); cursor: pointer; user-select: none; white-space: nowrap; }
+.card-enable .switch { margin: 0; }
+.card-enable .switch:disabled { cursor: not-allowed; }
 .card-creds-note { margin: 6px 0 0; font-size: 11px; color: var(--warn); overflow-wrap: anywhere; }
 .creds-panel {
   margin-top: 8px; padding: 8px; border-radius: 8px;

@@ -30,6 +30,9 @@ pub struct QuotaWindow {
 pub struct ProviderQuota {
     pub name: String,
     enabled: bool,
+    // True for plugin/preset-managed providers; the enable/disable toggle
+    // must stay disabled for these because their lifecycle belongs to the card.
+    managed: bool,
     codex_reset_eligible: bool,
     plan: Option<String>,
     status: QuotaStatus,
@@ -197,6 +200,7 @@ fn configured(config: &Value, step_plan_hasher: &RandomState) -> Vec<ConfiguredP
                 row: ProviderQuota {
                     name,
                     enabled,
+                    managed: crate::providers::provider_is_managed(entry),
                     codex_reset_eligible: unique_codex
                         && adapter == Adapter::Codex
                         && matches!(entry.get("enabled"), None | Some(Value::Bool(true))),
