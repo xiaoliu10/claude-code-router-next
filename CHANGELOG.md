@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [2.3.2444] - 2026-11-30
+
+### English
+
+CCR Desktop 0.1.8 uses the web console’s Deep Nebula light theme in the control center, menu bar panel, and connection help. Usage charts use blue bars, quota meters stay red at high usage, and keyboard focus remains visible on the selected tab.
+
+### 中文
+
+CCR Desktop 0.1.8 将网页控制台的 Deep Nebula 浅色主题应用到桌面控制中心、菜单栏弹窗和连接帮助页。用量图表使用蓝色柱条，高用量额度条保留红色提示，选中标签页的键盘焦点清晰可见。
+
 ## [2.3.2443] - 2026-11-28
 
 ### English
