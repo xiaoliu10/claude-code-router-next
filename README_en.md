@@ -92,8 +92,9 @@ npm install -g @wengine-ai/claude-code-router-next@latest && ccr restart
 
 | Version | Release Details |
 | --- | --- |
-| **v2.3.2442** | CCR Desktop 0.1.6 adds searchable provider/model choices for routes and fallbacks, searchable transformer names, and usage filters for client, provider and model. Daily usage bars fit the window width. Switching windows preserves the current provider draft. |
+| **v2.3.2444** | CCR Desktop 0.1.8 uses the web console’s Deep Nebula light theme in the control center, menu bar panel, and connection help. Usage charts use blue bars, quota meters stay red at high usage, and keyboard focus remains visible on the selected tab. |
 | **v2.3.2443** | CCR Desktop 0.1.7 adds LiteLLM per-key budget and CNY support. A LiteLLM relay provider can be configured to report the budget and spend of its own API key rather than only the user budget, and the quota display currency is configurable (CNY or USD), shown with the matching symbol on the provider quota cards in the web console and the desktop control center. Windows x64 Desktop 0.1.7 is available as a signed update to 0.1.6. |
+| **v2.3.2442** | CCR Desktop 0.1.6 adds searchable provider/model choices for routes and fallbacks, searchable transformer names, and usage filters for client, provider and model. Daily usage bars fit the window width. Switching windows preserves the current provider draft. |
 | **v2.3.2441** | CCR Desktop 0.1.5 and the Codex 1.0.17 plugin add a confirmed usage reset on the Codex subscription card. The desktop usage panel recovers historical totals and daily charts and keeps the horizontal scroll control visible for call records. Web usage charts support daily and model views, calendar-day filters, and model rankings of up to 50 entries. |
 | **v2.3.2440** | Windows x64 Desktop 0.1.4 is available as a signed update to 0.1.3. Open Settings to check for the update, then choose Update now. |
 | **v2.3.2439** | CCR Desktop 0.1.3 for Windows x64 adds signed updates. Install this first version manually. The control center can then check for a later version and offer to download and install it. |
@@ -101,7 +102,6 @@ npm install -g @wengine-ai/claude-code-router-next@latest && ccr restart
 | **v2.3.2437** | CCR Desktop adds a Windows x64 installer, launch at login, general settings, provider and plugin management, project search, and automatic usage refresh. This release also updates quota reporting, usage accounting, and Gemini and Codex request handling. |
 | **v2.3.2436** | The Agy ACP provider supports tool calling: the plugin publishes the caller's tools to the agent through a loopback-only MCP server, the caller receives `tool_calls`, and a follow-up request with the results resumes the same ACP turn. The agent never executes a tool, and the bridge credential only ever reaches the agent subprocess. The card completes the connect / disconnect / model sync / model hide loop, with agy auto-install on first use and Google-account sign-in. Usage rows keep a stable upstream error code, and Chat Completions attribute the final outcome to the serving provider. |
 | **v2.3.2435** | Fix Codex rejection of streaming Chat requests that ask for token usage. CCR now removes the Chat-only include_usage field when converting the request to Responses. |
-| **v2.3.2434** | Chat Completions now follow model-family fallback rules, preserve the Chat response format on Anthropic backups, and record the final outcome against the serving provider. Family routes skip text-only Agy ACP for tool requests. |
 
 > Only the latest 10 versions are kept here. Older release summaries are archived in [CHANGELOG-archive.md](./CHANGELOG-archive.md); the full detailed changelog is in [CHANGELOG.md](./CHANGELOG.md).
 
