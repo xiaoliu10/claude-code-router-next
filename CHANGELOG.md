@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [2.3.2445] - 2026-11-30
+
+### English
+
+CCR Desktop 0.1.9 adds a per-provider enable/disable switch to the control center's provider cards. Toggling writes only the `enabled` field and re-reads the configuration to verify, managed (plugin-owned) providers keep the switch disabled with a hint to manage them from the plugin card, and a failed toggle rolls the switch back with the error shown on the card.
+
+### 中文
+
+CCR Desktop 0.1.9 为控制中心的供应商卡片新增独立的启用/停用开关。切换只写入 `enabled` 字段并回读配置校验；托管（插件自管）供应商的开关保持禁用并提示到插件卡片管理；切换失败时开关回滚并在卡片上显示错误。
+
 ## [2.3.2444] - 2026-11-30
 
 ### English

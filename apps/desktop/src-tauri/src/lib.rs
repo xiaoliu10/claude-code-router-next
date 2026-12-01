@@ -67,6 +67,7 @@ pub fn run() {
             providers::provider_get,
             providers::provider_update,
             providers::provider_transformers,
+            providers::provider_set_enabled,
             plugins::plugin_inventory,
             plugins::plugin_catalog,
             plugins::plugin_install,

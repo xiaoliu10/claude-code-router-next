@@ -29,6 +29,7 @@
     "allow-provider-add",
     "allow-provider-get",
     "allow-provider-update",
+    "allow-provider-set-enabled",
     "allow-provider-transformers",
     "allow-plugin-inventory",
     "allow-plugin-catalog",

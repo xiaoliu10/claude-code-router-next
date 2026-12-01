@@ -290,6 +290,10 @@ fn has_managed_transport(entry: &Value) -> bool {
         })
 }
 
+pub(crate) fn provider_is_managed(entry: &Value) -> bool {
+    is_managed(entry)
+}
+
 fn is_managed(entry: &Value) -> bool {
     // Plugin config flags exist in both raw (snake_case) and legacy camelCase forms.
     const FLAGS: &[&str] = &[
@@ -534,6 +538,49 @@ impl ProvidersService {
             name: provider.name,
         })
     }
+
+    // Flips only the `enabled` flag of an existing, non-managed provider.
+    // Every other field is left byte-for-byte as configured so the toggle
+    // never disturbs credentials, models or the transformer chain.
+    async fn set_enabled(
+        &self,
+        name: Option<Value>,
+        enabled: Option<bool>,
+    ) -> Result<SavedProvider, &'static str> {
+        let name = selector(&name)?;
+        let enabled = enabled.ok_or(ERR_INVALID)?;
+        let client = self.client.as_ref().ok_or(ERR_UNAVAILABLE)?;
+        let _write = client.write_guard().await;
+        let mut config = client.config().await.map_err(|_| ERR_UNAVAILABLE)?;
+        let key = crate::api::provider_list_key(&config);
+        let entries = config[key].as_array_mut().ok_or(ERR_UNAVAILABLE)?;
+        let index = entry_index(entries, name)?;
+        if is_managed(&entries[index]) {
+            return Err(ERR_MANAGED);
+        }
+        let actual = entries[index]["name"]
+            .as_str()
+            .map(str::trim)
+            .ok_or(ERR_UNAVAILABLE)?
+            .to_owned();
+        // `enabled: true` is the config default; writing an explicit true
+        // keeps the stored entry explicit and matches the web console.
+        entries[index]["enabled"] = json!(enabled);
+        let verified = client
+            .post_config_and_readback(&config)
+            .await
+            .map_err(|_| ERR_UNCONFIRMED)?;
+        let saved = &verified[crate::api::provider_list_key(&verified)]
+            .as_array()
+            .and_then(|entries| entries.iter().find(|entry| {
+                entry["name"].as_str().map(str::trim) == Some(actual.as_str())
+            }))
+            .ok_or(ERR_UNCONFIRMED)?;
+        if saved["enabled"].as_bool() != Some(enabled) {
+            return Err(ERR_UNCONFIRMED);
+        }
+        Ok(SavedProvider { name: actual })
+    }
 }
 
 #[tauri::command]
@@ -565,6 +612,17 @@ pub async fn provider_update(
 ) -> Result<SavedProvider, String> {
     crate::popup::guard(&window).map_err(|_| ERR_UNAVAILABLE.to_owned())?;
     service.update(name, provider).await.map_err(str::to_owned)
+}
+
+#[tauri::command]
+pub async fn provider_set_enabled(
+    window: WebviewWindow,
+    service: tauri::State<'_, ProvidersService>,
+    name: Option<Value>,
+    enabled: Option<bool>,
+) -> Result<SavedProvider, String> {
+    crate::popup::guard(&window)?;
+    service.set_enabled(name, enabled).await.map_err(str::to_owned)
 }
 
 #[tauri::command]
@@ -1051,6 +1109,107 @@ mod tests {
                 serde_json::from_str(requests[1].split_once("\r\n\r\n").unwrap().1).unwrap();
             assert_eq!(posted, expected);
         }
+    }
+
+    #[tokio::test]
+    async fn set_enabled_flips_only_the_enabled_flag_and_reads_back() {
+        let original = json!({"Providers":[
+            {"name":"Example","api_base_url":"https://example.com/v1","api_key":"test-key","models":["model-a"],"enabled":false,"quota_token":"keep"},
+            {"name":"other"}
+        ]});
+        let mut expected = original.clone();
+        expected["Providers"][0]["enabled"] = json!(true);
+        let mock = Mock::new(vec![
+            response(original.clone()),
+            response(json!({"success":true})),
+            response(expected.clone()),
+        ]);
+        let service = ProvidersService::new(Some(mock.client()));
+        let saved = service
+            .set_enabled(Some(json!(" Example ")), Some(true))
+            .await
+            .unwrap();
+        assert_eq!(serde_json::to_value(saved).unwrap(), json!({"name":"Example"}));
+        let requests = mock.finish().await;
+        assert_eq!(requests.len(), 3);
+        let posted: Value =
+            serde_json::from_str(requests[1].split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(posted, expected);
+        // Every field except enabled stays byte-for-byte as configured.
+        assert_eq!(posted["Providers"][0]["quota_token"], json!("keep"));
+        assert_eq!(posted["Providers"][0]["api_key"], json!("test-key"));
+    }
+
+    #[tokio::test]
+    async fn set_enabled_readback_matches_by_name_after_membership_shift() {
+        // A concurrent client inserts a provider ahead of ours between the
+        // write and the readback: the index would point at "other" now, so
+        // the verification must locate the saved entry by name, not index.
+        let original = json!({"Providers":[
+            {"name":"Example","api_base_url":"https://example.com/v1","api_key":"test-key","models":["model-a"],"enabled":false}
+        ]});
+        let saved_config = json!({"Providers":[
+            {"name":"inserted-by-other","api_base_url":"https://example.com/v1","api_key":"k","models":["m"]},
+            {"name":"Example","api_base_url":"https://example.com/v1","api_key":"test-key","models":["model-a"],"enabled":true}
+        ]});
+        let mock = Mock::new(vec![
+            response(original.clone()),
+            response(json!({"success":true})),
+            response(saved_config.clone()),
+        ]);
+        let service = ProvidersService::new(Some(mock.client()));
+        let saved = service
+            .set_enabled(Some(json!("Example")), Some(true))
+            .await
+            .unwrap();
+        assert_eq!(saved.name, "Example");
+        // Name-based readback would reject a config where the entry vanished.
+        let dropped = json!({"Providers":[
+            {"name":"removed-somehow","api_base_url":"https://example.com/v1","api_key":"k","models":["m"]}
+        ]});
+        let mock2 = Mock::new(vec![
+            response(original.clone()),
+            response(json!({"success":true})),
+            response(dropped),
+        ]);
+        let service2 = ProvidersService::new(Some(mock2.client()));
+        assert_eq!(
+            service2
+                .set_enabled(Some(json!("Example")), Some(true))
+                .await
+                .unwrap_err(),
+            ERR_UNCONFIRMED
+        );
+    }
+
+    #[tokio::test]
+    async fn set_enabled_rejects_managed_providers_and_bad_input() {
+        let managed = json!({"Providers":[
+            {"name":"codex-subscription","codex_managed":true,"api_key":"SECRET","models":["m"]}
+        ]});
+        let mock = Mock::new(vec![response(managed.clone())]);
+        let service = ProvidersService::new(Some(mock.client()));
+        assert_eq!(
+            service
+                .set_enabled(Some(json!("codex-subscription")), Some(false))
+                .await
+                .unwrap_err(),
+            ERR_MANAGED
+        );
+        assert_eq!(service.set_enabled(None, Some(true)).await.unwrap_err(), ERR_INVALID);
+        assert_eq!(
+            service.set_enabled(Some(json!("missing")), None).await.unwrap_err(),
+            ERR_INVALID
+        );
+        // Managed rejection never reaches the write endpoint.
+        assert!(mock.finish().await[0].starts_with("GET /api/config "));
+    }
+
+    #[test]
+    fn managed_flag_drives_provider_is_managed() {
+        assert!(provider_is_managed(&json!({"name":"codex-subscription","codex_managed":true})));
+        assert!(provider_is_managed(&json!({"name":"p","api_key":"ccr-managed-x"})));
+        assert!(!provider_is_managed(&json!({"name":"p","api_key":"sk-1","enabled":false})));
     }
 
     #[tokio::test]

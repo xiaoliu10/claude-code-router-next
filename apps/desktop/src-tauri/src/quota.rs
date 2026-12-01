@@ -30,6 +30,9 @@ pub struct QuotaWindow {
 pub struct ProviderQuota {
     pub name: String,
     enabled: bool,
+    // True for plugin/preset-managed providers; the enable/disable toggle
+    // must stay disabled for these because their lifecycle belongs to the card.
+    managed: bool,
     codex_reset_eligible: bool,
     plan: Option<String>,
     status: QuotaStatus,
@@ -197,6 +200,7 @@ fn configured(config: &Value, step_plan_hasher: &RandomState) -> Vec<ConfiguredP
                 row: ProviderQuota {
                     name,
                     enabled,
+                    managed: crate::providers::provider_is_managed(entry),
                     codex_reset_eligible: unique_codex
                         && adapter == Adapter::Codex
                         && matches!(entry.get("enabled"), None | Some(Value::Bool(true))),
@@ -274,10 +278,10 @@ impl QuotaService {
     pub async fn snapshot(&self, provider: Option<String>) -> Result<QuotaSnapshot, String> {
         let mut cache = self.cache.lock().await;
         let stamp = now();
-        // A throttled response may include Step Plan data for a different row than requested.
-        if cache.step_plan_identities.is_empty() && cache.throttled(&provider, stamp) {
-            return Ok(cache.snapshot.clone());
-        }
+        // No fast-path return before the config read: enabled/managed are
+        // config-derived and must stay current even while adapter probes are
+        // throttled (e.g. right after provider_set_enabled). The throttled
+        // short-circuit below skips only the upstream probes.
         let config = match &self.client {
             Some(client) => match client.config().await {
                 Ok(config) => Some(config),
@@ -313,6 +317,15 @@ impl QuotaService {
         for row in &mut cache.snapshot.providers {
             if row.codex_reset_eligible {
                 row.codex_reset_eligible = rows.iter().any(|r| r.row.codex_reset_eligible);
+            }
+        }
+        // enabled/managed are config-derived, not probe results: a throttled
+        // snapshot must still show the flags as just written (e.g. right after
+        // provider_set_enabled), so sync them from the current config rows.
+        for row in &mut cache.snapshot.providers {
+            if let Some(current) = rows.iter().find(|r| r.row.name == row.name) {
+                row.enabled = current.row.enabled;
+                row.managed = current.row.managed;
             }
         }
         if provider
@@ -424,6 +437,7 @@ fn reuse_row(configured: ProviderQuota, previous: Option<&ProviderQuota>) -> Pro
     match previous {
         Some(previous) => ProviderQuota {
             enabled: configured.enabled,
+            managed: configured.managed,
             codex_reset_eligible: configured.codex_reset_eligible,
             ..previous.clone()
         },
@@ -976,7 +990,11 @@ mod tests {
             .await
             .unwrap();
         let requests = mock.finish().await;
-        assert_eq!(requests.len(), 3);
+        // 1) config GET + 2) status + 3) usage for the first read; the second
+        // (throttled) read re-reads the config for config-derived flags but
+        // must not fire any adapter probe.
+        assert_eq!(requests.len(), 4);
+        assert!(requests[3].starts_with("GET /api/config "));
         assert!(requests.iter().all(|r| !r.contains("/api/providers/quota")
             && !r.contains("/sync")
             && !r.contains("/login")
@@ -1133,6 +1151,40 @@ mod tests {
         mock.finish().await;
     }
     #[tokio::test]
+    async fn throttled_snapshot_syncs_enabled_and_managed_from_current_config() {
+        use crate::api::mock::{response, Mock as Sequence};
+
+        // First read populates the cache with enabled=true, managed=false.
+        let first_config = response(json!({"Providers":[
+            {"name":"Example","api_base_url":"https://example.com/v1","api_key":"test-key","models":["model-a"],"enabled":true}
+        ]}));
+        // Config-derived flags flip between reads while the probe is throttled
+        // (e.g. provider_set_enabled just wrote enabled=false and a plugin took
+        // ownership): a throttled snapshot must still report the fresh flags.
+        let second_config = response(json!({"Providers":[
+            {"name":"Example","api_base_url":"https://example.com/v1","api_key":"test-key","models":["model-a"],"enabled":false,"gemini_oauth_managed":true}
+        ]}));
+        // Adapter probes (quota GET) so the unthrottled first read succeeds.
+        let quota = response(json!({"quotas":[]}));
+        let mock = Sequence::new(vec![first_config, quota.clone(), second_config]);
+        let service = QuotaService::new(Some(mock.client()));
+
+        let first = service.snapshot(None).await.unwrap();
+        assert!(first.providers[0].enabled);
+        assert!(!first.providers[0].managed);
+
+        // Second read is inside the 3s throttle window: no probe fires, but
+        // enabled/managed must still reflect the current config.
+        let second = service.snapshot(None).await.unwrap();
+        assert!(!second.providers[0].enabled);
+        assert!(second.providers[0].managed);
+        let requests = mock.finish().await;
+        // Exactly one config GET + one quota probe; the throttled read issued
+        // only the config GET.
+        assert_eq!(requests.len(), 3);
+        assert!(requests[2].starts_with("GET /api/config "));
+    }
+
     async fn managed_refresh_drops_step_plan_after_key_replacement() {
         use crate::api::mock::{response, Mock as Sequence};
 

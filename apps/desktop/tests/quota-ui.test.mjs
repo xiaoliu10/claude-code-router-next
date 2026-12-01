@@ -135,13 +135,22 @@ test("normalizeSnapshot whitelists fields: credential-like unknown fields never 
   // vm realm prototypes differ from the test realm, so compare JSON values
   assert.deepEqual(JSON.parse(JSON.stringify(s)), {
     providers: [{
-      name: "a", enabled: false, plan: "Pro", status: "ready", message: null,
+      name: "a", enabled: false, managed: false, plan: "Pro", status: "ready", message: null,
       windows: [{ label: "w", used: 1, limit: 2, remaining: null, unit: null, resetAt: "x" }],
       updatedAt: null,
     }],
     updatedAt: 1, online: false, error: "e",
   })
   assert.deepEqual(JSON.parse(JSON.stringify(Q.normalizeSnapshot(null))), { providers: [], updatedAt: null, online: true, error: null })
+  // The managed flag is the only lifecycle control surfaced alongside
+  // enabled; credential-like fields stay stripped and non-true values collapse.
+  const managed = Q.normalizeSnapshot({ providers: [
+    { name: "m1", enabled: true, managed: true, apiKey: "secret" },
+    { name: "m2", enabled: true, managed: false, apiKey: "secret" },
+  ] }).providers;
+  assert.equal(managed[0].managed, true);
+  assert.equal(managed[0].apiKey, undefined);
+  assert.equal(managed[1].managed, false);
 })
 
 test("controller: initial full refresh emits loading state first, then lands rows and count", async () => {

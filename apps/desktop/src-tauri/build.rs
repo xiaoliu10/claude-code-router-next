@@ -29,6 +29,7 @@ fn main() {
             "provider_add",
             "provider_get",
             "provider_update",
+            "provider_set_enabled",
             "provider_transformers",
             "plugin_inventory",
             "plugin_catalog",
