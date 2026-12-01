@@ -1,6 +1,7 @@
 import { builtinWebSearch, UnifiedChatRequest, UnifiedMessage } from "../types/llm";
 import { createApiError } from "../api/middleware";
 import { Content, ContentListUnion, Part, ToolListUnion } from "@google/genai";
+import { resolveImageMediaType } from "./image";
 
 export function cleanupParameters(obj: any, keyName?: string): void {
   if (!obj || typeof obj !== "object") {
@@ -346,14 +347,20 @@ export function buildRequestBody(
               if (content.image_url.url.startsWith("http")) {
                 return {
                   file_data: {
-                    mime_type: content.media_type,
+                    mime_type: resolveImageMediaType(
+                      content.media_type,
+                      content.image_url.url
+                    ),
                     file_uri: content.image_url.url,
                   },
                 };
               } else {
                 return {
                   inlineData: {
-                    mime_type: content.media_type,
+                    mime_type: resolveImageMediaType(
+                      content.media_type,
+                      content.image_url.url
+                    ),
                     data:
                       content.image_url.url?.split(",")?.pop() ||
                       content.image_url.url,

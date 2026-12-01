@@ -28,8 +28,10 @@ Validation:
 - `pnpm --dir packages/plugins/gemini-oauth exec tsc --noEmit`
 - `pnpm --dir packages/plugins/gemini-oauth build`
 
-Host modules are never bundled. The plugin consumes canonical core API **types**
-only, erased by esbuild. The generic Gemini protocol conversion helper is
-vendored from core (no state) so the installed plugin has no host import; only
-strict-mode type annotations differ. Future shared protocol fixes must update
-both copies and run the transformer suite.
+Host runtime modules are never bundled. The plugin consumes canonical core API
+**types** only, erased by esbuild. The generic Gemini protocol conversion helper
+is vendored from core (no state) so the installed plugin has no host import; only
+strict-mode type annotations differ. The sole inlined core value module is the
+dependency-free image MIME resolver (`core/src/utils/image.ts`), guarded by
+`test/build-isolation.test.ts`. Future shared protocol fixes must update both
+copies and run the transformer suite.

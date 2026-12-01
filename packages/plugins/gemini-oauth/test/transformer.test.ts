@@ -131,6 +131,45 @@ describe("gemini-oauth envelope shape (contract §1.1)", () => {
   });
 });
 
+describe("gemini-oauth image MIME normalization", () => {
+  const WEBP_BASE64 = "UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA";
+
+  it("fills inlineData.mime_type when a unified image only carries a data URL", async () => {
+    const request = baseRequest({
+      messages: [{
+        role: "user",
+        content: [{
+          type: "image_url",
+          image_url: { url: `data:image/webp;charset=utf-8;base64,${WEBP_BASE64}` },
+        }],
+      }],
+    });
+
+    const { body } = await transformer().transformRequestIn(request, {});
+    expect(body.request.contents[0].parts[0]).toEqual({
+      inlineData: { mime_type: "image/webp", data: WEBP_BASE64 },
+    });
+    expect(JSON.stringify(body)).not.toContain("data:undefined");
+  });
+
+  it("fills file_data.mime_type when an HTTP image has no media_type", async () => {
+    const request = baseRequest({
+      messages: [{
+        role: "user",
+        content: [{
+          type: "image_url",
+          image_url: { url: "https://example.com/image" },
+        }],
+      }],
+    });
+
+    const { body } = await transformer().transformRequestIn(request, {});
+    expect(body.request.contents[0].parts[0]).toEqual({
+      file_data: { mime_type: "image/png", file_uri: "https://example.com/image" },
+    });
+  });
+});
+
 describe("gemini-oauth search tool ownership", () => {
   it("keeps a schema-bearing web_search as a client function alongside other tools and its history", async () => {
     const search = {

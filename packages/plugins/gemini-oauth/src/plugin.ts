@@ -15,8 +15,9 @@
  *
  * Everything stateful goes through ctx.host: config reads/writes, the runtime
  * reload sequence, the config dir for the private 0600 credential file and the
- * direct dispatcher for the fixed Google origins. The plugin bundles no core
- * module.
+ * direct dispatcher for the fixed Google origins. The plugin bundles no
+ * stateful core module; the only inlined core source is the pure image MIME
+ * resolver, guarded by test/build-isolation.test.ts.
  */
 import { join } from "node:path";
 import { GeminiOauthTransformer } from "./transformer";
