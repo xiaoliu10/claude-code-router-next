@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import Editor from '@monaco-editor/react';
 import { Button } from '@/components/ui/button';
 import { useConfig } from '@/components/ConfigProvider';
-import { api } from '@/lib/api';
+import { api, isDesktopManagedRestartError } from '@/lib/api';
 import { useTranslation } from 'react-i18next';
 import { Save, X, RefreshCw, ArrowLeft } from 'lucide-react';
 import { findInvalidProxyUrls } from '@/utils/proxy';
@@ -151,7 +151,11 @@ export function JsonEditor({ open, onOpenChange, showToast }: JsonEditorProps) {
     } catch (error) {
       console.error('Failed to save config and restart:', error);
       if (showToast) {
-        showToast(t('app.config_saved_restart_failed') + ': ' + (error as Error).message, 'error');
+        if (isDesktopManagedRestartError(error)) {
+          showToast(t('app.config_saved_restart_desktop_managed'), 'warning');
+        } else {
+          showToast(t('app.config_saved_restart_failed') + ': ' + (error as Error).message, 'error');
+        }
       }
     } finally {
       setIsSaving(false);
