@@ -9,7 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Combobox } from "@/components/ui/combobox";
 import { Toast } from "@/components/ui/toast";
 import { useConfig } from "@/components/ConfigProvider";
-import { api } from "@/lib/api";
+import { api, isDesktopManagedRestartError } from "@/lib/api";
 
 interface MappingRow {
   source: string;
@@ -134,6 +134,10 @@ export function AdvancedRouter() {
         setToast({ message: t("app.config_saved_restart_success"), type: "success" });
       }
     } catch (error) {
+      if (isDesktopManagedRestartError(error)) {
+        setToast({ message: t("app.config_saved_restart_desktop_managed"), type: "warning" });
+        return;
+      }
       setToast({ message: `${t("app.config_saved_restart_failed")}: ${(error as Error).message}`, type: "error" });
     } finally {
       setIsRestarting(false);

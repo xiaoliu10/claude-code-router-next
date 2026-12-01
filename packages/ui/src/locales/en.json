@@ -21,6 +21,7 @@
     "config_saved_failed": "Failed to save config",
     "config_saved_restart_success": "Config saved and service restarted successfully",
     "config_saved_restart_failed": "Failed to save config and restart service",
+    "config_saved_restart_desktop_managed": "Config saved. The gateway is managed by CCR Desktop — restart it from the desktop app's service controls.",
     "new_version_available": "New Version Available",
     "update_description": "A new version is available. Please review the changelog and update to get the latest features and improvements.",
     "no_changelog_available": "No changelog available",

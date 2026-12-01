@@ -19,7 +19,7 @@ import { LogViewer } from '@/components/LogViewer';
 import type { ClientApplyResponse, ClientId, ClientStatus, StatusLineConfig, FallbackConfig } from "@/types";
 import { FileJson, FileText, CircleArrowUp, FileCog, ArrowLeft, Save, RefreshCw } from "lucide-react";
 import { Toast } from "@/components/ui/toast";
-import { api } from "@/lib/api";
+import { api, isDesktopManagedRestartError } from "@/lib/api";
 import { getConfiguredProxyUrl, isGlobalProxyEnabled, findInvalidProxyUrls } from "@/utils/proxy";
 import {
   Dialog,
@@ -54,7 +54,7 @@ export function SettingsPage() {
   const location = useLocation();
   const { config, saveDraft, setConfig, refreshConfig, error } = useConfig();
   const [isStatusLineConfigOpen, setIsStatusLineConfigOpen] = useState(false);
-  const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
+  const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' | 'warning' } | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   // Managed subscription cards share one "a management action is running" gate
   // so a full Save cannot race an in-flight OAuth login or disconnect.
@@ -407,6 +407,10 @@ export function SettingsPage() {
         setToast({ message: t('app.config_saved_restart_success'), type: 'success' });
       }
     } catch (error) {
+      if (isDesktopManagedRestartError(error)) {
+        setToast({ message: t('app.config_saved_restart_desktop_managed'), type: 'warning' });
+        return;
+      }
       setToast({ message: t('app.config_saved_restart_failed') + ': ' + (error as Error).message, type: 'error' });
     } finally {
       setIsRestarting(false);

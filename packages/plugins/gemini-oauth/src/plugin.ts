@@ -15,8 +15,9 @@
  *
  * Everything stateful goes through ctx.host: config reads/writes, the runtime
  * reload sequence, the config dir for the private 0600 credential file and the
- * direct dispatcher for the fixed Google origins. The plugin bundles no core
- * module.
+ * direct dispatcher for the fixed Google origins. The plugin bundles no
+ * stateful core module; the only inlined core source is the pure image MIME
+ * resolver, guarded by test/build-isolation.test.ts.
  */
 import { join } from "node:path";
 import { GeminiOauthTransformer } from "./transformer";
@@ -48,7 +49,7 @@ import type {
 
 export const manifest = {
   name: "gemini-oauth",
-  version: "1.0.14",
+  version: "1.0.15",
   coreApi: "1",
   description: "Gemini OAuth (Antigravity) managed subscription provider: Code Assist data plane, browser OAuth login, model sync and admin routes.",
 };

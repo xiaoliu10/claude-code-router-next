@@ -1,10 +1,12 @@
 /**
  * Minimal structural types for the surfaces the plugin shares with the core
  * (transformer contract, unified chat request). The plugin is
- * build-isolated on purpose: it must never import core runtime modules, and
- * keeping its own structural types means the bundle carries no core type
- * dependency. Shapes are behavioural subsets — core assigns these objects
- * role-free at runtime.
+ * build-isolated on purpose: it must never import core runtime modules. The
+ * only permitted cross-package value import is the pure image MIME resolver in
+ * core/src/utils/image.ts, guarded by test/build-isolation.test.ts; keeping
+ * its own structural types means the bundle carries no core type dependency.
+ * Shapes are behavioural subsets — core assigns these objects role-free at
+ * runtime.
  */
 
 /** The subset of core's UnifiedChatRequest the plugin reads or writes. */

@@ -8,7 +8,7 @@ import { JsonEditor } from "@/components/JsonEditor";
 import { LogViewer } from "@/components/LogViewer";
 import { Button } from "@/components/ui/button";
 import { useConfig } from "@/components/ConfigProvider";
-import { api } from "@/lib/api";
+import { api, isDesktopManagedRestartError } from "@/lib/api";
 import { Settings, Save, RefreshCw, LayoutDashboard, CircleArrowUp } from "lucide-react";
 import { Toast } from "@/components/ui/toast";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
@@ -80,6 +80,10 @@ function App() {
       }
     } catch (error) {
       console.error('Failed to save config and restart:', error);
+      if (isDesktopManagedRestartError(error)) {
+        setToast({ message: t('app.config_saved_restart_desktop_managed'), type: 'warning' });
+        return;
+      }
       setToast({ message: t('app.config_saved_restart_failed') + ': ' + (error as Error).message, type: 'error' });
     }
   };
