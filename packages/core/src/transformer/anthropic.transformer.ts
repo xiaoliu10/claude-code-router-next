@@ -21,7 +21,7 @@ import {
   readBodyForSSE,
 } from "./response-body";
 import { convertAnthropicChatResponse } from "./anthropic-chat-response";
-import { formatBase64 } from "@/utils/image";
+import { formatBase64, resolveImageMediaType } from "@/utils/image";
 import { convertToAnthropic } from "@/utils/converter";
 import { modelSupportsImages } from "@/utils/router";
 import { getAcpUncachedPromptTokens, getUsageCacheCreationInputTokens, mergeUsageCapture } from "../ccr/usage-merge";
@@ -227,7 +227,11 @@ export class AnthropicTransformer implements Transformer {
                           ? formatBase64(part.source.data, part.source.media_type)
                           : part.source.url,
                     },
-                    media_type: part.source.media_type,
+                    media_type: resolveImageMediaType(
+                      part.source.media_type,
+                      part.source.url,
+                      part.source.data
+                    ),
                   })),
                 });
               }
@@ -254,7 +258,11 @@ export class AnthropicTransformer implements Transformer {
                               )
                             : part.source.url,
                       },
-                      media_type: part.source.media_type,
+                      media_type: resolveImageMediaType(
+                        part.source.media_type,
+                        part.source.url,
+                        part.source.data
+                      ),
                     };
                   }
                   return part;

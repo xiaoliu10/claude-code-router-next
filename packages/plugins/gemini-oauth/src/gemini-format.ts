@@ -3,12 +3,16 @@
  * frozen protocol code): the Gemini-native request builder and the Gemini SSE
  * → chat.completion response chain the shared transformer pipeline reuses.
  * The plugin bundle must be self-contained, so this pure protocol module
- * travels with the plugin. Type-only imports are structural subsets; explicit
- * any annotations repair pre-existing strict-mode diagnostics without changing
- * protocol logic. Keep in sync with the core original when the contract changes.
+ * travels with the plugin. The sole cross-package value import is the pure
+ * image MIME resolver from core/src/utils/image.ts; esbuild inlines it, and
+ * test/build-isolation.test.ts guards that boundary. Type-only imports are
+ * structural subsets; explicit any annotations repair pre-existing strict-mode
+ * diagnostics without changing protocol logic. Keep in sync with the core
+ * original when the contract changes.
  */
 
 import type { PluginUnifiedChatRequest, PluginUnifiedMessage } from "./core-types";
+import { resolveImageMediaType } from "../../../core/src/utils/image";
 
 export function cleanupParameters(obj: any, keyName?: string): void {
   if (!obj || typeof obj !== "object") {
@@ -313,14 +317,20 @@ export function buildRequestBody(
               if (content.image_url.url.startsWith("http")) {
                 return {
                   file_data: {
-                    mime_type: content.media_type,
+                    mime_type: resolveImageMediaType(
+                      content.media_type,
+                      content.image_url.url
+                    ),
                     file_uri: content.image_url.url,
                   },
                 };
               } else {
                 return {
                   inlineData: {
-                    mime_type: content.media_type,
+                    mime_type: resolveImageMediaType(
+                      content.media_type,
+                      content.image_url.url
+                    ),
                     data:
                       content.image_url.url?.split(",")?.pop() ||
                       content.image_url.url,
