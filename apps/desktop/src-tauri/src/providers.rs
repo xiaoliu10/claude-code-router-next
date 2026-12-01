@@ -570,7 +570,12 @@ impl ProvidersService {
             .post_config_and_readback(&config)
             .await
             .map_err(|_| ERR_UNCONFIRMED)?;
-        let saved = &verified[crate::api::provider_list_key(&verified)][index];
+        let saved = &verified[crate::api::provider_list_key(&verified)]
+            .as_array()
+            .and_then(|entries| entries.iter().find(|entry| {
+                entry["name"].as_str().map(str::trim) == Some(actual.as_str())
+            }))
+            .ok_or(ERR_UNCONFIRMED)?;
         if saved["enabled"].as_bool() != Some(enabled) {
             return Err(ERR_UNCONFIRMED);
         }
@@ -1133,6 +1138,48 @@ mod tests {
         // Every field except enabled stays byte-for-byte as configured.
         assert_eq!(posted["Providers"][0]["quota_token"], json!("keep"));
         assert_eq!(posted["Providers"][0]["api_key"], json!("test-key"));
+    }
+
+    #[tokio::test]
+    async fn set_enabled_readback_matches_by_name_after_membership_shift() {
+        // A concurrent client inserts a provider ahead of ours between the
+        // write and the readback: the index would point at "other" now, so
+        // the verification must locate the saved entry by name, not index.
+        let original = json!({"Providers":[
+            {"name":"Example","api_base_url":"https://example.com/v1","api_key":"test-key","models":["model-a"],"enabled":false}
+        ]});
+        let saved_config = json!({"Providers":[
+            {"name":"inserted-by-other","api_base_url":"https://example.com/v1","api_key":"k","models":["m"]},
+            {"name":"Example","api_base_url":"https://example.com/v1","api_key":"test-key","models":["model-a"],"enabled":true}
+        ]});
+        let mock = Mock::new(vec![
+            response(original.clone()),
+            response(json!({"success":true})),
+            response(saved_config.clone()),
+        ]);
+        let service = ProvidersService::new(Some(mock.client()));
+        let saved = service
+            .set_enabled(Some(json!("Example")), Some(true))
+            .await
+            .unwrap();
+        assert_eq!(saved.name, "Example");
+        // Name-based readback would reject a config where the entry vanished.
+        let dropped = json!({"Providers":[
+            {"name":"removed-somehow","api_base_url":"https://example.com/v1","api_key":"k","models":["m"]}
+        ]});
+        let mock2 = Mock::new(vec![
+            response(original.clone()),
+            response(json!({"success":true})),
+            response(dropped),
+        ]);
+        let service2 = ProvidersService::new(Some(mock2.client()));
+        assert_eq!(
+            service2
+                .set_enabled(Some(json!("Example")), Some(true))
+                .await
+                .unwrap_err(),
+            ERR_UNCONFIRMED
+        );
     }
 
     #[tokio::test]
