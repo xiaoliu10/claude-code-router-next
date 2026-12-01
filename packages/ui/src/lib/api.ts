@@ -7,6 +7,18 @@ export interface ConfigSnapshot {
   revision: string | null;
 }
 
+/**
+ * POST /api/restart answers 409 with code `desktop_managed_service` when the
+ * gateway is owned by CCR Desktop. The save before it has already succeeded,
+ * so callers use this to show a restart-from-desktop hint instead of the
+ * misleading generic "save and restart failed" error.
+ */
+export function isDesktopManagedRestartError(error: unknown): boolean {
+  return !!error
+    && typeof error === 'object'
+    && (error as { code?: unknown }).code === 'desktop_managed_service';
+}
+
 // API Client Class for handling requests with baseUrl and apikey authentication
 class ApiClient {
   private baseUrl: string;
@@ -126,15 +138,19 @@ class ApiClient {
       if (!response.ok) {
         // Try to get detailed error message from response body
         let errorMessage = `API request failed: ${response.status} ${response.statusText}`;
+        let errorCode: string | undefined;
         try {
           const errorData = await response.json();
           if (errorData.error || errorData.message) {
             errorMessage = errorData.message || errorData.error || errorMessage;
           }
+          if (typeof errorData.code === 'string' && errorData.code) {
+            errorCode = errorData.code;
+          }
         } catch {
           // If parsing fails, use default error message
         }
-        throw Object.assign(new Error(errorMessage), { status: response.status });
+        throw Object.assign(new Error(errorMessage), { status: response.status, code: errorCode });
       }
 
       onResponse?.(response);
