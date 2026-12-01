@@ -92,6 +92,7 @@ npm install -g @wengine-ai/claude-code-router-next@latest && ccr restart
 
 | Version | Release Details |
 | --- | --- |
+| **v2.3.2446** | CCR 2.3.2446 and Gemini OAuth 1.0.15 normalize missing image MIME types across Anthropic tool-result and user images, Gemini inline/file data, and the OAuth plugin. Gemini requests no longer lose inlineData.mime_type or emit data:undefined image URLs. The web console now reports a successful configuration save followed by a Desktop-managed restart as a warning with instructions to restart from CCR Desktop, instead of a misleading save failure. |
 | **v2.3.2445** | CCR Desktop 0.1.9 adds a per-provider enable/disable switch to the control center's provider cards. Toggling writes only the `enabled` field and re-reads the configuration to verify, managed (plugin-owned) providers keep the switch disabled with a hint to manage them from the plugin card, and a failed toggle rolls the switch back with the error shown on the card. |
 | **v2.3.2444** | CCR Desktop 0.1.8 uses the web console’s Deep Nebula light theme in the control center, menu bar panel, and connection help. Usage charts use blue bars, quota meters stay red at high usage, and keyboard focus remains visible on the selected tab. |
 | **v2.3.2443** | CCR Desktop 0.1.7 adds LiteLLM per-key budget and CNY support. A LiteLLM relay provider can be configured to report the budget and spend of its own API key rather than only the user budget, and the quota display currency is configurable (CNY or USD), shown with the matching symbol on the provider quota cards in the web console and the desktop control center. Windows x64 Desktop 0.1.7 is available as a signed update to 0.1.6. |
@@ -101,8 +102,6 @@ npm install -g @wengine-ai/claude-code-router-next@latest && ccr restart
 | **v2.3.2439** | CCR Desktop 0.1.3 for Windows x64 adds signed updates. Install this first version manually. The control center can then check for a later version and offer to download and install it. |
 | **v2.3.2438** | CCR Desktop 0.1.2 and the Codex 1.0.16 plugin add a service tier selector to the Codex subscription card. Follow Request is the default. Select Fast to send `priority` on subsequent subscription requests, or Standard to use the upstream default. |
 | **v2.3.2437** | CCR Desktop adds a Windows x64 installer, launch at login, general settings, provider and plugin management, project search, and automatic usage refresh. This release also updates quota reporting, usage accounting, and Gemini and Codex request handling. |
-
-| **v2.3.2435** | Fix Codex rejection of streaming Chat requests that ask for token usage. CCR now removes the Chat-only include_usage field when converting the request to Responses. |
 
 > Only the latest 10 versions are kept here. Older release summaries are archived in [CHANGELOG-archive.md](./CHANGELOG-archive.md); the full detailed changelog is in [CHANGELOG.md](./CHANGELOG.md).
 
