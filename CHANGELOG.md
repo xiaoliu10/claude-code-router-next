@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [2.3.2448] - 2026-12-02
+
+### English
+
+CCR 2.3.2448 and Qoder plugin 0.3.7 bring three changes. Chat Completions requests that fail with HTTP 402 (a provider account's exhausted balance) now follow the normal retry and fallback chain instead of aborting immediately: the router can move the session to a healthy model and the failed one is isolated in the health store, so an unpaid primary can no longer lock every request into an error loop; a 402 raised mid-chain also no longer aborts the remaining fallback candidates, and 400/403 request-rejection semantics are unchanged. The Qoder international site (qoder.com) gains the daily **Check in** action and automatic daily check-in on its card — the campaigns page accepts the PAT job token, so both sites claim credits with one click or on the same local-midnight schedule as Qoder CN (first attempt 1-10 minutes after activation, then next midnight plus 0-45 minutes of jitter, at most five retries a day). The Antigravity TOS compliance of gemini-agy-acp is now audited in docs/design/agy-tos-compliance.md (unmodified binary, ACP-only surface, no internal APIs, single account) with a regression test suite pinning those invariants.
+
+### 中文
+
+CCR 2.3.2448 与 Qoder 插件 0.3.7 包含三项改动。Chat Completions 请求遇到 HTTP 402（供应商账户余额耗尽）时不再直接中止，而是走正常的重试与回退链：路由器可把会话切到健康模型，失败模型会进入健康隔离，欠费主路由不再把每个请求锁进报错循环；回退链中候选模型返回 402 也不再中断后续候选，400/403 的请求拒绝语义保持不变。Qoder 国际站（qoder.com）卡片新增每日「签到」按钮与自动签到——campaigns 页面接受 PAT 换取的 job token，两站点可一键领取积分，或使用与 Qoder CN 相同的本地午夜调度（激活后 1-10 分钟首次签到，之后下一个午夜加 0-45 分钟抖动，每日最多重试 5 次）。gemini-agy-acp 的 Antigravity TOS 合规性已整理为 docs/design/agy-tos-compliance.md 审计文档（不修改二进制、仅 ACP、不用内部 API、单账号），并配套防回归测试固定这些约束。
+
+
 ## [2.3.2447] - 2026-12-02
 
 ### English

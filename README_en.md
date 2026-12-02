@@ -92,6 +92,7 @@ npm install -g @wengine-ai/claude-code-router-next@latest && ccr restart
 
 | Version | Release Details |
 | --- | --- |
+| **v2.3.2448** | CCR 2.3.2448 and Qoder 0.3.7: chat 402 (unpaid account) now retries and fails over instead of looping on the erroring model; the Qoder international card gains daily and automatic check-in; gemini-agy-acp adds an Antigravity TOS compliance audit with regression tests. |
 | **v2.3.2447** | CCR 2.3.2447 and Qoder plugin 0.3.6 show the upstream model display names in the Qoder subscription cards instead of raw routing keys. Visible chips keep the key as a tooltip, hidden rows show both name and key, and missing or blank names fall back to the key. Hide and restore actions still use the stable routing key. |
 | **v2.3.2446** | CCR 2.3.2446 and Gemini OAuth 1.0.15 normalize missing image MIME types across Anthropic tool-result and user images, Gemini inline/file data, and the OAuth plugin. Gemini requests no longer lose inlineData.mime_type or emit data:undefined image URLs. The web console now reports a successful configuration save followed by a Desktop-managed restart as a warning with instructions to restart from CCR Desktop, instead of a misleading save failure. |
 | **v2.3.2445** | CCR Desktop 0.1.9 adds a per-provider enable/disable switch to the control center's provider cards. Toggling writes only the `enabled` field and re-reads the configuration to verify, managed (plugin-owned) providers keep the switch disabled with a hint to manage them from the plugin card, and a failed toggle rolls the switch back with the error shown on the card. |
@@ -101,7 +102,6 @@ npm install -g @wengine-ai/claude-code-router-next@latest && ccr restart
 | **v2.3.2441** | CCR Desktop 0.1.5 and the Codex 1.0.17 plugin add a confirmed usage reset on the Codex subscription card. The desktop usage panel recovers historical totals and daily charts and keeps the horizontal scroll control visible for call records. Web usage charts support daily and model views, calendar-day filters, and model rankings of up to 50 entries. |
 | **v2.3.2440** | Windows x64 Desktop 0.1.4 is available as a signed update to 0.1.3. Open Settings to check for the update, then choose Update now. |
 | **v2.3.2439** | CCR Desktop 0.1.3 for Windows x64 adds signed updates. Install this first version manually. The control center can then check for a later version and offer to download and install it. |
-| **v2.3.2438** | CCR Desktop 0.1.2 and the Codex 1.0.16 plugin add a service tier selector to the Codex subscription card. Follow Request is the default. Select Fast to send `priority` on subsequent subscription requests, or Standard to use the upstream default. |
 
 > Only the latest 10 versions are kept here. Older release summaries are archived in [CHANGELOG-archive.md](./CHANGELOG-archive.md); the full detailed changelog is in [CHANGELOG.md](./CHANGELOG.md).
 
