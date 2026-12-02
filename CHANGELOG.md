@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [2.3.2447] - 2026-12-02
+
+### English
+
+CCR 2.3.2447 and Qoder plugin 0.3.6 show the upstream model display names in the Qoder subscription cards instead of raw routing keys. Visible chips keep the key as a tooltip, hidden rows show both name and key, and missing or blank names fall back to the key. Hide and restore actions still use the stable routing key.
+
+### 中文
+
+CCR 2.3.2447 和 Qoder 插件 0.3.6 将 Qoder 订阅卡片的模型显示改为上游展示名，不再只显示路由键。可见模型 chip 的悬停提示保留路由键，隐藏列表同时显示展示名与路由键，名称缺失或为空白时回退到路由键；隐藏与恢复操作仍使用稳定的路由键。
+
 ## [2.3.2446] - 2026-12-01
 
 ### English
