@@ -1971,13 +1971,18 @@ function isRateLimitError(text: string, allowAmbiguous = true): boolean {
 // For Chat, surface a rejected request without sending it to more providers.
 // Preserve the provider's rate-limit classification even when it uses a 4xx
 // other than 429. A request timeout can also recover on the next attempt.
+// 402 Payment Required is the provider account's billing state (e.g. an
+// exhausted balance), not a rejected request: the payload is valid and another
+// provider can serve it, so it keeps the generic retry/fallback path and the
+// health-store isolation instead of locking every request onto the unpaid
+// model.
 function isTerminalChatError(error: any): boolean {
   // Managed plugins classify failures within their own account budget. Keep
   // their cross-provider recovery behavior (including exhausted accounts).
   if (isPluginClassifiedError(error)) return false;
   const status = error?.statusCode;
   const rateLimited = error?.isRateLimit && (typeof error.rawBody !== "string" || isRateLimitError(error.rawBody, false));
-  return status >= 400 && status < 500 && status !== 408 && status !== 429 && !rateLimited;
+  return status >= 400 && status < 500 && status !== 402 && status !== 408 && status !== 429 && !rateLimited;
 }
 
 const AGY_PLUGIN = "gemini-agy-acp";
