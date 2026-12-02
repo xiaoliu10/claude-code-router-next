@@ -277,7 +277,11 @@ export function mount(el: HTMLElement, props: PluginCardMountProps): void {
       const chips = node("div", "", "flex flex-wrap gap-2 pt-1");
       for (const model of visible) {
         const id = String(model.id);
-        const chip = node("span", id, CHIP);
+        // Chips show the subscription card's display name; the raw routing id
+        // stays available as the title for copy/verification workflows.
+        const displayName = typeof model.name === "string" && model.name ? model.name : id;
+        const chip = node("span", displayName, CHIP);
+        if (id !== displayName) chip.setAttribute("title", id);
         if (model.context) chip.append(node("span", String(model.context), "font-medium text-muted-foreground/60"));
         if (model.free) chip.append(node("span", words.free, "font-medium text-muted-foreground/60"));
         const hide = node("button", "", CHIP_HIDE) as HTMLButtonElement;
@@ -298,8 +302,14 @@ export function mount(el: HTMLElement, props: PluginCardMountProps): void {
       const list = node("ul", "", "mt-2 space-y-1");
       for (const model of hiddenModels) {
         const id = String(model.id);
+        const displayName = typeof model.name === "string" && model.name ? model.name : id;
         const item = node("li", "", "flex items-center justify-between gap-2");
-        item.append(node("span", id, "break-all font-mono"));
+        // Hidden rows show the display name too; the routing id rides along
+        // in a muted suffix so restore targets stay unambiguous.
+        const label = id !== displayName
+          ? node("span", `${displayName} (${id})`, "break-all font-mono")
+          : node("span", displayName, "break-all font-mono");
+        item.append(label);
         const restore = smallButton(words.restore, "h-6 shrink-0 px-2 text-[11px]",
           () => { section.pendingModel = id; setModelVisibility(section, [id], false); });
         restore.setAttribute("aria-label", format("restore_model", { model: id }));
