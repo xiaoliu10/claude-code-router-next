@@ -146,6 +146,23 @@ describe("Chat final request accounting", () => {
     expect(success).not.toHaveBeenCalled();
   });
 
+  it("fails over on an upstream 402 and books the billing failure against the provider", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+      const name = new URL(input).hostname;
+      if (name === "backup.invalid") return Response.json({
+        model: text.model, choices: [{ message: { role: "assistant", content: "answer" }, finish_reason: "stop" }], usage,
+      });
+      return Response.json({ error: { message: "balance exhausted" } }, { status: name === "family.invalid" ? 429 : 402 });
+    }));
+    const failure = vi.spyOn(getHealthStore(), "recordFailure");
+    const response = await send(false);
+    expect(response.statusCode).toBe(200);
+    expect(attemptFailure.mock.calls.map(([row]) => row.provider)).toEqual(["primary", "family"]);
+    expect(finalRows()).toHaveLength(1);
+    expect(finalRows()[0]).toMatchObject({ provider: "backup", model: "backup-model", status: "success" });
+    expect(failure.mock.calls.map(([name]) => name)).toEqual(["primary", "family"]);
+  });
+
   it("redacts SSE bodies in HTTP failover accounting and health", async () => {
     const secret = "private failover fixture";
     vi.stubGlobal("fetch", vi.fn(() => new Response(`event: error\ndata: ${secret}\n\n`,

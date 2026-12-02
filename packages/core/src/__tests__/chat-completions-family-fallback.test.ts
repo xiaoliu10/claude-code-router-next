@@ -78,6 +78,7 @@ const unavailable = upstreamError(503, "service_unavailable", "upstream unavaila
 const rateLimited = upstreamError(429, "rate_limit_exceeded", "too many requests");
 const callerError = upstreamError(400, "invalid_request_error", "invalid request parameter");
 const channelDisabled = upstreamError(403, "channel_disabled", "channel is disabled");
+const paymentRequired = upstreamError(402, "insufficient_balance", "account balance exhausted");
 
 function mockUpstreams(failures: Record<string, ReturnType<typeof upstreamError>> = {}) {
   const attempts: string[] = [];
@@ -238,6 +239,47 @@ describe("/v1/chat/completions family routing and fallback", () => {
     expect(attempts).toEqual(["primary.example.com/direct-model"]);
     expect(response.statusCode).toBe(failure.status);
     expect(response.json()).toEqual(failure.body);
+  });
+
+  it("fails over on HTTP 402 (provider billing state) and records the health failure", async () => {
+    const attempts = mockUpstreams({ "direct-model": paymentRequired });
+    const response = await sendChat(await buildServer({ fallback: globalFallback }), "primary,direct-model");
+
+    expect(attempts).toEqual([
+      "primary.example.com/direct-model", "primary.example.com/direct-model", "global.example.com/global-second",
+    ]);
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ model: "global-second", choices: [{ message: { content: "reply from global-second" } }] });
+    const state = getHealthStore().getAllStates().find((s) => s.provider === "primary" && s.model === "direct-model");
+    expect(state?.failureCount).toBeGreaterThan(0);
+    expect(state?.status).toBe("open");
+  });
+
+  it("still fails over when a 402 body looks like a rate limit (cooldown branch)", async () => {
+    const attempts = mockUpstreams({ "direct-model": upstreamError(402, "quota_exhausted", "quota exhausted") });
+    const response = await sendChat(await buildServer({ fallback: globalFallback }), "primary,direct-model");
+
+    expect(attempts).toEqual([
+      "primary.example.com/direct-model", "primary.example.com/direct-model", "global.example.com/global-second",
+    ]);
+    expect(response.statusCode).toBe(200);
+    const state = getHealthStore().getAllStates().find((s) => s.provider === "primary" && s.model === "direct-model");
+    expect(state?.status).toBe("open");
+    expect(state?.rateLimitUntil).toBeGreaterThan(Date.now());
+  });
+
+  it("continues the fallback chain past a 402 candidate", async () => {
+    const attempts = mockUpstreams({ "direct-model": unavailable, "global-first": paymentRequired });
+    const server = await buildServer({ fallback: { default: ["global,global-first", "global,global-second"] } });
+    const response = await sendChat(server, "direct-model");
+
+    expect(attempts).toEqual([
+      "primary.example.com/direct-model", "primary.example.com/direct-model",
+      "global.example.com/global-first", "global.example.com/global-first",
+      "global.example.com/global-second",
+    ]);
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ model: "global-second" });
   });
 
   it("returns a terminal fallback error without replaying the fallback chain", async () => {
