@@ -48,10 +48,15 @@ describe("manual Qoder check-in", () => {
     expect(await checkinQoder(credential, options)).toEqual({ outcome: "inactive" });
     expect(network).toHaveBeenCalledTimes(1);
   });
-  it("returns ineligible for international accounts without desktop identity without network", async () => {
-    const { options, network } = setup([], { site: "qoder" });
-    expect(await checkinQoder(credential, options)).toMatchObject({ outcome: "ineligible" });
-    expect(network).not.toHaveBeenCalled();
+  it("claims international credits with the job token and no device identity", async () => {
+    const { options, network } = setup([{ campaigns: [campaign] }, { status: "CLAIMED", benefit: { amount: 100 } }], { site: "qoder" });
+    expect(await checkinQoder(credential, options)).toEqual({ outcome: "claimed", credit: 100 });
+    expect(network.mock.calls[0][0]).toBe("https://openapi.qoder.sh/sash/api/v1/me/campaigns");
+    expect(network.mock.calls[1][0]).toBe("https://openapi.qoder.sh/sash/api/v1/me/campaigns/day%2F1/claim");
+    const init = network.mock.calls[1][1] as RequestInit;
+    expect(init).toMatchObject({ method: "POST", body: "{}", redirect: "error" });
+    expect(init.headers).toMatchObject({ Authorization: "Bearer job-secret", "Accept-Encoding": "identity", "Cosy-ClientType": "10", "User-Agent": "Qoder" });
+    expect(init.headers).not.toHaveProperty("Cosy-MachineToken");
   });
   it.each([401, 403])("rotates a device token on %s once and sends it on the retry and claim", async status => {
     const refresh = vi.fn(async () => "rotated-secret");
@@ -124,12 +129,21 @@ describe("manual Qoder check-in", () => {
     expect(network).toHaveBeenCalledTimes(3);
     expect(network.mock.calls.filter(c => (c[1] as RequestInit).method === "POST")).toHaveLength(1);
   });
-  it("answers international ineligible immediately even while the exclusive lane is busy", async () => {
-    const service = new QoderAuthService({ site: "qoder", host: { getSubscriptionDispatcher: () => ({ name: "subscription" }), getDirectDispatcher: () => ({ name: "direct" }), configDir: "/unused" } as never, fetch: vi.fn() });
-    // Occupy the lane forever; the intl gate must not queue behind it.
-    (service as unknown as { exclusive: (fn: () => Promise<never>) => Promise<never> }).exclusive(() => new Promise<never>(() => {}));
-    const outcome = await Promise.race([service.checkin(), new Promise(resolve => setTimeout(() => resolve("timed-out"), 200))]);
-    expect(outcome).toEqual({ outcome: "ineligible", message: "International check-in requires Qoder desktop device identity" });
+  it("serializes concurrent international check-ins so only one claim POST is sent", async () => {
+    let claimed = false;
+    const network = vi.fn(async (_url: string, init?: RequestInit) => {
+      if ((init as RequestInit | undefined)?.method === "POST") {
+        claimed = true;
+        return Response.json({ status: "CLAIMED", benefit: { amount: 100 } });
+      }
+      return Response.json({ campaigns: claimed ? [{ ...campaign, claimStatus: "CLAIMED" }] : [campaign] });
+    });
+    const service = new QoderAuthService({ site: "qoder", host: { getSubscriptionDispatcher: () => ({ name: "subscription" }), getDirectDispatcher: () => ({ name: "direct" }), configDir: "/unused" } as never, fetch: network });
+    vi.spyOn(service as unknown as { freshCredential: () => Promise<typeof credential> }, "freshCredential").mockResolvedValue(credential);
+    // The loser reads the post-claim campaign, whose own benefit is 20.
+    expect(await Promise.all([service.checkin(), service.checkin()])).toEqual([
+      { outcome: "claimed", credit: 100 }, { outcome: "done", credit: 20 }]);
+    expect(network.mock.calls.filter(c => (c[1] as RequestInit).method === "POST")).toHaveLength(1);
   });
   it("sources site origins from protocol.ts instead of re-declaring literals", async () => {
     const { readFileSync } = await import("node:fs");
@@ -163,14 +177,14 @@ describe("manual Qoder check-in", () => {
   });
   it("registers both site prefixes under the loopback guard at any listening port", async () => {
     const app = Fastify();
-    const intl = { checkin: vi.fn(async () => ({ outcome: "ineligible" })) };
+    const intl = { checkin: vi.fn(async () => ({ outcome: "claimed", credit: 100 })) };
     const cn = { checkin: vi.fn(async () => ({ outcome: "claimed", credit: 10 })) };
     registerQoderAdminRoutes(app, intl as never);
     registerQoderAdminRoutes(app, cn as never, "qoder-cn");
     try {
       await app.listen({ port: 0, host: "127.0.0.1" });
       const port = (app.server.address() as { port: number }).port;
-      for (const [path, outcome] of [["/api/qoder/checkin", "ineligible"], ["/api/qoder/cn/checkin", "claimed"]]) {
+      for (const [path, outcome] of [["/api/qoder/checkin", "claimed"], ["/api/qoder/cn/checkin", "claimed"]]) {
         const res = await app.inject({ method: "POST", url: path, headers: { host: `localhost:${port}` } });
         expect(res.statusCode).toBe(200); expect(res.json().outcome).toBe(outcome);
       }

@@ -45,11 +45,11 @@ const at = (v: unknown): number | undefined => {
 /** Manual campaigns transaction; no scheduler, port pool or chat bookkeeping. */
 export async function checkinQoder(credential: CheckinCredential, options: CheckinOptions): Promise<QoderCheckinResult> {
   const machine = options.machine ?? {};
-  // International campaigns require the signed native identity. CN explicitly
-  // permits an empty identity, including for PAT job-token accounts.
-  if (options.site === "qoder" && (!machine["Cosy-MachineToken"] || !machine["Cosy-MachineType"])) {
-    return { outcome: "ineligible", message: "International check-in requires Qoder desktop device identity" };
-  }
+  // BOTH sites accept the PAT job token on the campaigns page: it is the same
+  // `sash` family as the usage reading, which needs no device identity either
+  // (verified against openapi.qoder.sh with a job token and no machine headers).
+  // `machine` stays optional for a caller that genuinely holds native runtime
+  // headers; nothing here fabricates an identity.
   const origin = qoderSite(options.site).openapi;
   let token = credential.deviceToken || credential.access;
   if (!token) return failed("Check-in requires a connected account");

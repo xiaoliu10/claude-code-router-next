@@ -428,15 +428,25 @@ describe("QoderAuthService Qoder CN site", () => {
     await second.disconnect();
   });
 
-  it("never schedules the international service, even when connected", async () => {
+  it("records international check-in in auto state and schedules it once connected", async () => {
     const f = make();
+    f.service.options.fetch = vi.fn(async () => Response.json({ campaigns: [{
+      actionType: "CLAIM_BENEFIT", claimStatus: "CLAIMED", benefit: { amount: 100 },
+    }] }));
     await f.service.connectPAT(PAT);
-    const timer = vi.spyOn(globalThis, "setTimeout");
-    await f.service.scheduleAutoCheckin();
-    await f.service.scheduleAutoCheckin();
-    expect(timer).not.toHaveBeenCalled();
     expect((await f.service.getStatus()).autoCheckin).toBeUndefined();
+    expect(await f.service.checkin()).toEqual({ outcome: "done", credit: 100 });
+    const state = (await f.service.getStatus()).autoCheckin;
+    expect(state).toMatchObject({ retryCount: 0, lastResult: { outcome: "done" } });
+    expect(JSON.parse(readFileSync(f.file, "utf8")).autoCheckin).toEqual(state);
+    expect(statSync(f.file).mode & 0o777).toBe(0o600);
+    const second = new QoderAuthService({ host: f.host, engine: f.engine });
+    const timer = vi.spyOn(globalThis, "setTimeout");
+    await second.scheduleAutoCheckin();
+    expect(timer).toHaveBeenCalled();
     timer.mockRestore();
+    expect((await second.getStatus()).autoCheckin).toEqual(state);
+    await second.disconnect();
   });
 
   it("writes the CN credential file and CN provider entry, and removes only its own", async () => {
