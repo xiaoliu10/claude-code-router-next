@@ -8,6 +8,7 @@ This document archives the older release summaries that fall outside the "latest
 
 | 版本 | 发布内容 |
 | --- | --- |
+| **v2.3.2438** | CCR Desktop 0.1.2 和 Codex 插件 1.0.16 在 Codex 订阅卡片新增服务层级选择。默认跟随请求，选择「快速（Fast）」后，后续订阅请求会发送 `priority`。选择「标准」可使用上游默认层级。 |
 | **v2.3.2437** | CCR Desktop 新增 Windows x64 安装包、登录启动、通用设置、供应商与插件管理、项目搜索及用量自动刷新。本版也更新了额度展示、用量统计和 Gemini、Codex 的请求处理。 |
 | **v2.3.2435** | 修复流式 Chat 请求启用用量统计时被 Codex 拒绝的问题。CCR 转为 Responses 请求时会移除 Chat 专用的 include_usage 字段。 |
 | **v2.3.2436** | Agy ACP 供应商支持工具调用：插件把调用方的工具通过只监听 127.0.0.1 的本地 MCP 服务发布给 agent，调用方收到 `tool_calls`，带回结果的后续请求续跑同一个 ACP 回合；agent 不执行任何工具，桥的凭据只传给 agent 子进程。卡片补全连接/断开/模型同步/模型隐藏闭环，并支持 agy 首次使用自动安装与 Google 账号登录。用量记录保留上游稳定错误码，Chat Completions 的最终结果按实际服务方记入。 |
@@ -85,6 +86,7 @@ This document archives the older release summaries that fall outside the "latest
 
 | Version | Release Details |
 | --- | --- |
+| **v2.3.2438** | CCR Desktop 0.1.2 and the Codex 1.0.16 plugin add a service tier selector to the Codex subscription card. Follow Request is the default. Select Fast to send `priority` on subsequent subscription requests, or Standard to use the upstream default. |
 | **v2.3.2437** | CCR Desktop adds a Windows x64 installer, launch at login, general settings, provider and plugin management, project search, and automatic usage refresh. This release also updates quota reporting, usage accounting, and Gemini and Codex request handling. |
 | **v2.3.2435** | Fix Codex rejection of streaming Chat requests that ask for token usage. CCR now removes the Chat-only include_usage field when converting the request to Responses. |
 | **v2.3.2436** | The Agy ACP provider supports tool calling: the plugin publishes the caller's tools to the agent through a loopback-only MCP server, the caller receives `tool_calls`, and a follow-up request with the results resumes the same ACP turn. The agent never executes a tool, and the bridge credential only ever reaches the agent subprocess. The card completes the connect / disconnect / model sync / model hide loop, with agy auto-install on first use and Google-account sign-in. Usage rows keep a stable upstream error code, and Chat Completions attribute the final outcome to the serving provider. |
