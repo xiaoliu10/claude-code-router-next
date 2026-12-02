@@ -244,7 +244,7 @@ describe("Qoder card auto check-in", () => {
     ["en", "failed", "Auto: failed"], ["zh", "claimed", "自动签到：今天已领"],
     ["zh", "done", "自动签到：今日已签"], ["zh", "inactive", "自动签到：今日无活动"],
     ["zh", "ineligible", "自动签到：不可用"], ["zh", "failed", "自动签到："],
-  ])("renders %s automatic %s in the CN action column", async (locale, outcome, expected) => {
+  ])("renders %s automatic %s in both action columns", async (locale, outcome, expected) => {
     const at = new Date().toISOString();
     const el = mountCardIn({
       callApi: async () => ({ status: "connected", models: [], autoCheckin: { lastAttemptAt: at,
@@ -253,11 +253,13 @@ describe("Qoder card auto check-in", () => {
     });
     await flush();
     const panels = all(el, e => e.tag === "div" && e.className.includes("sm:justify-between"));
-    expect(text(panels[0])).not.toContain(locale === "en" ? "Auto:" : "自动签到：");
-    const actions = panels[1].children[1];
-    expect(text(actions)).toContain(expected);
-    if (outcome === "failed") expect(text(actions)).toContain(locale === "en" ? ", retrying" : "失败，将重试");
-    expect(buttonNamed(actions, locale === "en" ? "Check in" : "签到")).toBeTruthy();
+    expect(panels).toHaveLength(2);
+    for (const panel of panels) {
+      const actions = panel.children[1];
+      expect(text(actions)).toContain(expected);
+      if (outcome === "failed") expect(text(actions)).toContain(locale === "en" ? ", retrying" : "失败，将重试");
+      expect(buttonNamed(actions, locale === "en" ? "Check in" : "签到")).toBeTruthy();
+    }
     unmountCard(el);
   });
 
@@ -315,31 +317,73 @@ describe("Qoder card check-in", () => {
     const label = locale === "zh" ? "签到" : "Check in";
     const pendingLabel = locale === "zh" ? "签到中…" : "Checking in…";
     const buttons = all(el, e => e.tag === "button" && e.textContent === label);
-    // International accounts require native identity; only CN offers the action.
-    expect(buttons).toHaveLength(1);
+    // Both sites claim with the PAT job token, so both sections offer the action.
+    expect(buttons).toHaveLength(2);
     expect(buttons[0].className).toContain("w-full");
     // Unified workbuddy/codex vocabulary (outline row), not a bespoke style.
     expect(buttons[0].className).toContain("rounded-xl");
     expect(buttons[0].className).toContain("backdrop-blur-md");
     expect(buttons[0].className).toContain("active:scale-95");
     expect(buttons[0].className).toContain("h-8");
-    expect(text(el)).toContain(locale === "zh" ? "国际站需要在 Qoder 桌面端内签到" : "International check-in requires Qoder desktop");
-    buttons[0].onclick?.();
+    expect(text(el)).not.toContain(locale === "zh" ? "桌面端" : "Qoder desktop");
+    buttons[1].onclick?.();
     await flush();
-    // While in flight the button swaps to the pending label and reads busy.
-    expect(buttonNamed(el, label)).toBeUndefined();
-    const inFlight = buttonNamed(el, pendingLabel);
+    // Only the clicked CN action swaps to the pending label; the international
+    // section keeps its own idle button while the card-wide lease is held.
+    // Every render rebuilds the panels, so the CN column is re-queried each time.
+    const cnActions = () => all(el, e => e.tag === "div" && e.className.includes("sm:justify-between"))[1].children[1];
+    expect(buttonNamed(cnActions(), label)).toBeUndefined();
+    const inFlight = buttonNamed(cnActions(), pendingLabel);
     expect(inFlight?.disabled).toBe(true);
-      expect(inFlight?.attrs["aria-busy"]).toBe("true");
+    expect(inFlight?.attrs["aria-busy"]).toBe("true");
     expect(calls).toContain("/cn/checkin"); expect(calls).not.toContain("/checkin");
     resolve({ outcome, credit: 12, message: "Claim: HTTP 502" });
     await flush(); await flush();
-    expect(text(el)).toContain(expected);
-    const note = all(el, e => e.tag === "p" && e.attrs?.role === "status" && text(el).includes(expected));
+    expect(text(cnActions())).toContain(expected);
+    const note = all(cnActions(), e => e.tag === "p" && e.attrs?.role === "status");
     expect(note.length).toBeGreaterThan(0);
-    expect(buttonNamed(el, label)?.disabled).toBe(false);
+    expect(buttonNamed(cnActions(), label)?.disabled).toBe(false);
     unmountCard(el);
   });
+  it("leaves no pending state when the management lease is refused", async () => {
+    const calls: string[] = [];
+    let hostRender: (() => void) | undefined;
+    const el = mountCardIn({
+      callApi: async (path: string) => { calls.push(path); return { status: "connected", models: [] }; },
+      locale: "en", locales: {}, disabled: false, acquireManagement: () => null, onBusy: () => {}, log: console,
+      onHostChange: (render: () => void) => { hostRender = render; return () => {}; },
+    });
+    await flush();
+    buttonNamed(el, "Check in")!.onclick!();
+    await flush();
+    expect(calls).not.toContain("/checkin");
+    // A refused click leaves no request in flight, so a later unrelated host
+    // re-render must not surface a phantom "Checking in…" action.
+    hostRender!();
+    expect(buttonNamed(el, "Checking in…")).toBeUndefined();
+    expect(buttonNamed(el, "Check in")).toBeTruthy();
+    unmountCard(el);
+  });
+
+  it("claims from the international section through its own route prefix", async () => {
+    const calls: string[] = [];
+    const el = mountCardIn({
+      callApi: async (path: string) => { calls.push(path); return path.endsWith("/checkin") ? { outcome: "claimed", credit: 100 } : { status: "connected", models: [] }; },
+      locale: "en", locales: {}, disabled: false, acquireManagement: () => () => {}, onBusy: () => {}, log: console,
+    });
+    await flush();
+    const buttons = all(el, e => e.tag === "button" && e.textContent === "Check in");
+    expect(buttons).toHaveLength(2);
+    buttons[0].onclick?.();
+    await flush(); await flush();
+    expect(calls).toContain("/checkin");
+    expect(calls).not.toContain("/cn/checkin");
+    const panels = all(el, e => e.tag === "div" && e.className.includes("sm:justify-between"));
+    expect(text(panels[0].children[1])).toContain("+100 credits");
+    expect(text(panels[1].children[1])).not.toContain("+100 credits");
+    unmountCard(el);
+  });
+
   it("shows a localized failure when the bridge rejects", async () => {
     const el = mountCardIn({
       callApi: async (path: string) => { if (path.endsWith("/checkin")) throw new Error("secret"); return { status: "connected", models: [] }; },

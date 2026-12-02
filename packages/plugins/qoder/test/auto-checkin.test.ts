@@ -151,7 +151,7 @@ describe("QoderAutoCheckin", () => {
     expect(second.checkin).toHaveBeenCalledOnce();
   });
 
-  it("does not arm an ineligible site or disconnected service", () => {
+  it("does not arm a disabled or disconnected service", () => {
     const f = fixture();
     f.enabled.mockReturnValue(false);
     f.scheduler.scheduleAutoCheckin();

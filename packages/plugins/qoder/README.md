@@ -38,25 +38,39 @@ Then, in the CCR settings page, open the Qoder card and use the matching section
 
 Both sections can be connected at the same time; disconnecting one never touches the other.
 
-## Manual daily check-in
+## Daily check-in (both sites)
 
-The Qoder CN card has a **Check in** button. It lists campaigns, claims the first
-`CLAIM_BENEFIT` marked `CLAIMABLE`, and shows the awarded credits. Already claimed
-and unavailable campaigns are ordinary results, with no automatic retry or timer.
+Each section — international and CN — has a **Check in** button. It lists
+campaigns, claims the first `CLAIM_BENEFIT` marked `CLAIMABLE`, and shows the
+awarded credits. Already claimed and unavailable campaigns are ordinary results.
 
-Loopback-only `POST /api/qoder/cn/checkin` returns
+Loopback-only `POST /api/qoder/checkin` and `POST /api/qoder/cn/checkin` return
 `{ outcome, credit?, message? }`, where outcome is `claimed`, `done`, `inactive`,
-`ineligible`, or `failed`. Credits are a positive finite number when supplied.
-`POST /api/qoder/checkin` returns `ineligible`: international campaigns require
-Qoder's signed desktop identity, which this PAT-only plugin does not read. The
-international card directs users to claim in Qoder desktop.
+or `failed`. Credits are a positive finite number when supplied. (`ineligible`
+survives only as a legacy value in state written by 0.3.6 and earlier, which the
+card still renders.)
 
-CN PAT requests use the exchanged job token and the upstream's supported empty
-native-identity fallback. No machine token or machine type is fabricated.
-Requests use the subscription dispatcher (direct fallback), identity encoding,
-and reject redirects. Upstream response bodies and transport errors are never
-returned in failure messages. Admin authorization failures retain HTTP 403;
-check-in outcomes return HTTP 200.
+Both sites' campaigns pages accept the exchanged PAT job token: they are the same
+`sash` API family as the usage reading, and neither needs a desktop device
+identity. No machine token or machine type is fabricated. Requests use the
+subscription dispatcher (direct fallback), identity encoding, and reject
+redirects. Upstream response bodies and transport errors are never returned in
+failure messages. Admin authorization failures retain HTTP 403; check-in outcomes
+return HTTP 200.
+
+### Automatic daily check-in
+
+Both sites check in on their own once connected. The first attempt lands 1–10
+minutes after activation; later attempts follow the next local midnight plus
+0–45 minutes of jitter. A failed day retries at most five times, roughly half an
+hour apart, and never crosses into the next local day. Manual and automatic
+attempts share one bookkeeping path, so the card's `Auto:` line always reflects
+the last result, and concurrent requests are serialized so a day is claimed once.
+
+The schedule state lives in the site's own private credential file
+(`autoCheckin`), is validated on load, and survives token rotations. Disabling or
+uninstalling the plugin stops the timer at the next restart; disconnecting a site
+cancels its schedule immediately.
 
 ## Scope limits
 

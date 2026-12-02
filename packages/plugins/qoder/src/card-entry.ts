@@ -138,8 +138,12 @@ export function mount(el: HTMLElement, props: PluginCardMountProps): void {
     button.disabled = disposed || props.disabled || sections.some(s => s.busy) || section.status?.status !== "connected";
     button.setAttribute("aria-busy", String(pending));
     button.onclick = () => {
-      section.checkinPending = true;
       void run(section, async () => {
+        // Pending starts only once the management lease is held: run() can
+        // refuse the click before this callback runs, and a refused click must
+        // not leave the button reading "Checking in…" with nothing in flight.
+        section.checkinPending = true;
+        render();
         try {
           section.checkin = undefined;
           try { section.checkin = await call(section, "/checkin", {}); }
@@ -238,15 +242,13 @@ export function mount(el: HTMLElement, props: PluginCardMountProps): void {
       body.append(node("p", words.pat, "text-sm font-medium"), input);
       actions.append(columnButton("connect", () => connect(section, input), "primary", plugIcon("mr-1 h-3.5 w-3.5")));
     } else if (section.status) {
-      if (section.site.id === "qoder-cn") {
-        const autoNote = autoCheckinNote(section);
-        if (autoNote) actions.append(autoNote);
-        actions.append(checkinButton(section));
-        const note = checkinNote(section);
-        if (note) actions.append(note);
-      } else {
-        actions.append(node("p", words.checkinDesktop, "text-xs text-muted-foreground"));
-      }
+      // Both sites claim from the same campaigns page with the PAT job token,
+      // so both sections carry the auto line, the manual action and its result.
+      const autoNote = autoCheckinNote(section);
+      if (autoNote) actions.append(autoNote);
+      actions.append(checkinButton(section));
+      const note = checkinNote(section);
+      if (note) actions.append(note);
       actions.append(columnButton("sync", () => void run(section, async () => { await call(section, "/sync", {}); await reconcile(section); await refresh(section); }),
         "outline", refreshCwIcon("mr-1 h-3.5 w-3.5")));
       actions.append(columnButton("usage", () => void run(section, async () => { section.usage = await call(section, "/usage", {}); })));

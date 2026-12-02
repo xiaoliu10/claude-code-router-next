@@ -137,15 +137,14 @@ export class QoderAuthService {
     });
     this.file = join(options.host.configDir, this.site.credentialFile);
     this.autoCheckin = new QoderAutoCheckin(this.file, {
-      enabled: () => this.site.id === "qoder-cn" && !!this.saved && !this.disconnecting,
+      enabled: () => !!this.saved && !this.disconnecting,
       state: () => this.saved?.autoCheckin,
       persist: state => this.mutate(current => ({ ...current, autoCheckin: state }), false),
       checkin: () => this.checkin(), log: options.log, rand: options.rand,
     });
   }
-  /** Activation loads connected CN accounts even before the first admin/chat request. */
+  /** Activation loads connected accounts even before the first admin/chat request. */
   async scheduleAutoCheckin(): Promise<void> {
-    if (this.site.id !== "qoder-cn") return;
     try { await this.load(); this.autoCheckin.scheduleAutoCheckin(); }
     catch { this.options.log?.warn("Qoder auto check-in could not load account state"); }
   }
@@ -383,12 +382,9 @@ export class QoderAuthService {
     });
   }
   /** Manual check-in is independent of chat cooldown and model selection.
-   *  CN transactions join the exclusive lane so concurrent requests cannot
-   *  double-claim (the second observes the upstream's post-claim state).
-   *  The intl gate stays outside the lane: it does no network work and must
-   *  return immediately even while a CN transaction is queued. */
+   *  Both sites join the exclusive lane so concurrent requests cannot
+   *  double-claim (the second observes the upstream's post-claim state). */
   async checkin(): Promise<QoderCheckinResult> {
-    if (this.site.id === "qoder") return { outcome: "ineligible", message: "International check-in requires Qoder desktop device identity" };
     return this.exclusive(async () => {
       let result: QoderCheckinResult;
       try {
@@ -454,7 +450,7 @@ export class QoderAuthService {
       providerName: this.site.provider,
       account: saved ? maskEmail(saved.credential.email) ?? maskEmail(saved.credential.accountId) ?? undefined : undefined,
       models, modelCount: models.length,
-      ...(this.site.id === "qoder-cn" && saved?.autoCheckin ? { autoCheckin: saved.autoCheckin } : {}),
+      ...(saved?.autoCheckin ? { autoCheckin: saved.autoCheckin } : {}),
       ...(this.coolingUntil > Date.now() ? { coolingUntil: this.coolingUntil } : {}),
       ...(this.expired ? { expired: true } : {}),
       ...(this.lastError ? { lastError: this.lastError } : {}),
