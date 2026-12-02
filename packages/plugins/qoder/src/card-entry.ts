@@ -184,6 +184,11 @@ export function mount(el: HTMLElement, props: PluginCardMountProps): void {
   };
   // Visibility changes are per-model; always re-read server state after a
   // batch, including when only some requests succeeded.
+  /** Upstream display name for a model, or the raw routing id when the name is
+   *  absent or blank. The status payload allows an empty `name`, so the blank
+   *  check is the card's own guard against rendering an empty chip. */
+  const displayNameOf = (model: any, id: string): string =>
+    typeof model.name === "string" && model.name.trim() ? model.name.trim() : id;
   const setModelVisibility = (section: QoderCardSection, ids: string[], hidden: boolean) =>
     void run(section, async () => {
       let completed = 0;
@@ -277,7 +282,11 @@ export function mount(el: HTMLElement, props: PluginCardMountProps): void {
       const chips = node("div", "", "flex flex-wrap gap-2 pt-1");
       for (const model of visible) {
         const id = String(model.id);
-        const chip = node("span", id, CHIP);
+        // Chips show the subscription card's display name; the raw routing id
+        // stays available as the title for copy/verification workflows.
+        const displayName = displayNameOf(model, id);
+        const chip = node("span", displayName, CHIP);
+        if (id !== displayName) chip.setAttribute("title", id);
         if (model.context) chip.append(node("span", String(model.context), "font-medium text-muted-foreground/60"));
         if (model.free) chip.append(node("span", words.free, "font-medium text-muted-foreground/60"));
         const hide = node("button", "", CHIP_HIDE) as HTMLButtonElement;
@@ -298,8 +307,14 @@ export function mount(el: HTMLElement, props: PluginCardMountProps): void {
       const list = node("ul", "", "mt-2 space-y-1");
       for (const model of hiddenModels) {
         const id = String(model.id);
+        const displayName = displayNameOf(model, id);
         const item = node("li", "", "flex items-center justify-between gap-2");
-        item.append(node("span", id, "break-all font-mono"));
+        // Hidden rows show the display name too; the routing id rides along
+        // as a muted mono suffix so restore targets stay unambiguous.
+        const label = node("span", "", "break-all");
+        label.append(node("span", displayName));
+        if (id !== displayName) label.append(node("span", ` (${id})`, "font-mono text-muted-foreground/70"));
+        item.append(label);
         const restore = smallButton(words.restore, "h-6 shrink-0 px-2 text-[11px]",
           () => { section.pendingModel = id; setModelVisibility(section, [id], false); });
         restore.setAttribute("aria-label", format("restore_model", { model: id }));

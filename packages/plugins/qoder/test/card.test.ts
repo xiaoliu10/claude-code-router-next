@@ -45,6 +45,9 @@ const all = (root: El, predicate: (el: El) => boolean): El[] => {
   const out: El[] = []; walk(root, el => { if (predicate(el)) out.push(el); }); return out;
 };
 const text = (root: El): string => { let out = ""; walk(root, el => { out += el.textContent + " "; }); return out; };
+// Concatenate a subtree's text without separators, for labels built from
+// several inline spans (hidden-model rows: display name + " (id)" suffix).
+const joined = (root: El): string => { let out = root.textContent; for (const child of root.children) out += joined(child); return out; };
 const buttonNamed = (root: El, label: string): El | undefined =>
   all(root, el => el.tag === "button" && el.textContent === label)[0];
 const byAriaLabel = (root: El, label: string): El | undefined =>
@@ -372,14 +375,21 @@ describe("Qoder card: unified model list (workbuddy/codex parity)", () => {
     expect(body).toContain("3 models");
     expect(all(el, item => item.tag === "dt" && item.textContent === "Models")).toHaveLength(2);
     // Qoder-specific metadata stays: context window + free flag as chip suffixes.
-    expect(body).toContain("glm-visible");
+    // Chips carry the subscription display name (upstream `name`), not the raw
+    // routing id; the id rides along as the chip title for verification.
+    expect(body).toContain("GLM");
+    expect(body).toContain("Free");
+    expect(body).not.toContain("glm-visible");
     expect(body).toContain("128000");
     expect(body).toContain("free");
+    expect(all(el, item => item.tag === "span" && item.textContent === "GLM")[0]?.attrs.title).toBe("glm-visible");
     // Only visible models get a chip hide control; the hidden one is not a chip.
     expect(byAriaLabel(el, "Hide glm-visible")).toBeTruthy();
     expect(byAriaLabel(el, "Hide kimi-hidden")).toBeUndefined();
-    // Hidden models collapse into a counted details list (workbuddy parity).
+    // Hidden models collapse into a counted details list (workbuddy parity)
+    // that keeps both the display name and the routing id.
     expect(body).toContain("Hidden models (1)");
+    expect(all(el, item => item.tag === "li").some(li => joined(li).includes("Kimi (kimi-hidden)"))).toBe(true);
     unmountCard(el);
   });
 
@@ -389,8 +399,27 @@ describe("Qoder card: unified model list (workbuddy/codex parity)", () => {
     const body = text(el);
     expect(body).toContain("3 个模型");
     expect(body).toContain("已隐藏模型（1）");
+    expect(all(el, item => item.tag === "li").some(li => joined(li).includes("Kimi (kimi-hidden)"))).toBe(true);
     expect(byAriaLabel(el, "隐藏 glm-visible")).toBeTruthy();
     expect(byAriaLabel(el, "恢复 kimi-hidden")).toBeTruthy();
+    unmountCard(el);
+  });
+
+  it("restores the raw routing id when the upstream name is missing or blank", async () => {
+    const models = [
+      { id: "legacy-only", context: 0, hidden: false },
+      { id: "blank-name", name: "   ", context: 0, hidden: false },
+      { id: "legacy-hidden", hidden: true },
+    ];
+    const el = mountedWithModels(models);
+    await flush(); await flush();
+    const body = text(el);
+    expect(body).toContain("legacy-only");
+    expect(body).toContain("blank-name");
+    // No title and no "(id)" suffix when the display name IS the id.
+    expect(all(el, item => item.tag === "span" && item.textContent === "legacy-only")[0]?.attrs.title).toBeUndefined();
+    expect(all(el, item => item.tag === "li").some(li => joined(li).includes("legacy-hidden"))).toBe(true);
+    expect(all(el, item => item.tag === "li").some(li => joined(li).includes("legacy-hidden ("))).toBe(false);
     unmountCard(el);
   });
 
