@@ -6,6 +6,39 @@ Experimental local provider for CCR 2.3.2433 (provider plugin API 1). A text cha
 
 **启用与计费。** 本插件为实验原型，默认关闭。仅使用可信的本地 `agy` 程序，以及有权使用的 Gemini API 密钥或 CLI 自身的 Google 账号登录（oauth-personal）。CLI 会收到对话内容，并可能将其发送到 Google 服务。API 密钥受配额、计费和使用条款约束；Google 账号用量遵循所登录账号的条款。CLI 以 CCR 进程的系统用户身份运行。插件不支持个人订阅或账号轮换。测试仅使用模拟进程，尚未验证真实账号、费用或上游服务。
 
+## Antigravity terms compliance
+
+The vendor's requirements for using Antigravity from another tool are: do not
+modify the harness or binary, use only ACP or the headless CLI `-p` method, do
+not use internal APIs, and do not pool accounts. This plugin satisfies all four:
+
+- **Unmodified harness.** The configured `agy` executable is spawned as-is. The
+  only invocations are `--version`, `acp --process-per-session` and the vendor's
+  own `install` handoff. Installation mirrors the vendor bootstrappers (pinned
+  manifest, HTTPS-only vendor hosts, SHA-512 verification, atomic placement) and
+  never patches the binary. The ACP client names itself `ccr-gemini-agy-acp`;
+  no `User-Agent` or hub version is fabricated.
+- **ACP only.** The complete protocol surface is `initialize`, `authenticate`,
+  `session/new`, `session/set_config_option`, `session/prompt`, plus the agent's
+  `session/update` and `session/request_permission`. The only vendor extensions
+  used are the capability-gated `_meta.antigravity.eagerMcpServers` and
+  `antigravity/alwaysLoad` on the caller's own MCP tools.
+- **No internal APIs.** The plugin never calls a Google model, Code Assist or
+  Antigravity backend. Its only remote hosts are the vendor installer's manifest
+  and payload bucket; the agent process itself talks to Google. Caller tools run
+  on the caller's side through a loopback MCP server, and a permission request is
+  approved only for that bridge — never for a native agent tool.
+- **One account.** One binary, one auth method, at most one API key;
+  `oauth-personal` uses the CLI's own OS-keyring login. There is no credential
+  list or rotation. `maxWorkers` (default 4, ceiling 8) is concurrency for that
+  single account, not account pooling.
+
+`test/compliance.test.mjs` pins these invariants, and
+[docs/design/agy-tos-compliance.md](../../docs/design/agy-tos-compliance.md) is the
+full audit with file-and-line evidence for a vendor review.
+
+**合规要点。** 本插件不修改 agy 程序或二进制，只走 ACP（`acp --process-per-session`），不调用任何 Google 内部 API（远端主机只有官方安装器的 manifest 与下载桶），也不做账号池化——单账号、单凭据，`maxWorkers` 只是同一账号的并发度。调用方工具在本机环回 MCP 上由调用方执行，权限请求仅对该桥放行。完整审计见 `docs/design/agy-tos-compliance.md`。注意 `gemini-oauth` 是另一个插件，直连 Code Assist 内部接口并伪造 hub UA，不在本合规范围内。
+
 ## Install from npm
 
 Run the following in the isolated CCR instance described below. Installing the package leaves the transport disabled until the operator enables it.
