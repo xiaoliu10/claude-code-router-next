@@ -337,6 +337,36 @@ describe("/v1/chat/completions family routing and fallback", () => {
     expect(response.json()).toMatchObject({ model: "family-first" });
   });
 
+  it("still surfaces the real 401 when every provider rejects the credential", async () => {
+    // Failover must not manufacture a 200: with the primary and the sole
+    // fallback both returning 401, the client gets the upstream error body
+    // after the bounded double-retry budget (2(N+1) calls for N=1).
+    const attempts = mockUpstreams({ "direct-model": unauthorized, "global-second": unauthorized });
+    const response = await sendChat(await buildServer({ fallback: globalFallback }), "primary,direct-model");
+
+    expect(attempts).toEqual([
+      "primary.example.com/direct-model", "primary.example.com/direct-model",
+      "global.example.com/global-second", "global.example.com/global-second",
+    ]);
+    expect(response.statusCode).toBe(401);
+    expect(response.json()).toEqual(unauthorized.body);
+  });
+
+  it("treats a rate-limit-flavored 401 body as a cooldown, not a hard failure", async () => {
+    const attempts = mockUpstreams({
+      "direct-model": upstreamError(401, "rate_limit_error", "rate limit exceeded"),
+    });
+    const response = await sendChat(await buildServer({ fallback: globalFallback }), "primary,direct-model");
+
+    expect(attempts).toEqual([
+      "primary.example.com/direct-model", "primary.example.com/direct-model", "global.example.com/global-second",
+    ]);
+    expect(response.statusCode).toBe(200);
+    const state = getHealthStore().getAllStates().find((s) => s.provider === "primary" && s.model === "direct-model");
+    expect(state?.status).toBe("open");
+    expect(state?.rateLimitUntil).toBeGreaterThan(Date.now());
+  });
+
   it("returns a terminal fallback error without replaying the fallback chain", async () => {
     const attempts = mockUpstreams({ "direct-model": unavailable, "global-first": callerError });
     const server = await buildServer({ fallback: { default: ["global,global-first", "global,global-second"] } });
