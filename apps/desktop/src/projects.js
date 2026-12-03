@@ -1209,9 +1209,13 @@
           card.appendChild(routeInput(label + ' 目标', obj[scenario], scenario));
           card.appendChild(el('div', 'route-fallback-label', '回退顺序'));
           var list = el('ol', 'fallback-list'), entries = obj.fallback && obj.fallback[scenario] || [];
-          if (!global && !busy && typeof FallbackDrag !== 'undefined') {
+          if (!global && typeof FallbackDrag !== 'undefined') {
             FallbackDrag.attach(list, {
               onReorder: function (from, to) { controller.reorderFallback(id, scope, scenario, from, to); },
+              isDisabled: function () {
+                var s2 = controller.state();
+                return !s2 || s2.loading || !!s2.pending || !!s2.confirmDeleteId;
+              },
             });
           }
           entries.forEach(function (name, i) {

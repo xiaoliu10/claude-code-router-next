@@ -133,6 +133,53 @@ class DomNode {
   }
 }
 
+
+function mkList(names, rect) {
+  const doc = { activeElement: null };
+  const list = new DomNode('ol', doc);
+  list._rect = rect;
+  list.parentNode = new DomNode('div', doc);
+  list.parentNode._rect = rect;
+  list.parentNode.appendChild(list);
+  for (const name of names) {
+    const item = new DomNode('li', doc);
+    item.className = 'fallback-item';
+    item._rect = null;
+    const handle = new DomNode('span', doc);
+    handle.className = 'fallback-handle';
+    const order = new DomNode('span', doc);
+    order.className = 'fallback-order';
+    order.textContent = '';
+    const label = new DomNode('span', doc);
+    label.className = 'fallback-name';
+    label.textContent = name;
+    item.appendChild(handle); item.appendChild(order); item.appendChild(label);
+    list.appendChild(item);
+  }
+  return list;
+}
+function mkDoc() {
+  const listeners = {};
+  return {
+    addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
+    removeEventListener(type, fn) { if (listeners[type]) listeners[type] = listeners[type].filter(f => f !== fn); },
+    fire(type, extra = {}) {
+      const e = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, ...extra };
+      for (const fn of [...(listeners[type] || [])]) fn(e);
+      return e;
+    },
+    elementFromPoint() { return null; },
+  };
+}
+function mkWin() {
+  const listeners = {};
+  return {
+    addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
+    removeEventListener(type, fn) { if (listeners[type]) listeners[type] = listeners[type].filter(f => f !== fn); },
+    fire(type, extra = {}) { for (const fn of [...(listeners[type] || [])]) fn(extra); },
+  };
+}
+
 function createDragApp(overrides = {}) {
   const html = readSrc('quota.html');
   const scripts = [...html.matchAll(/<script src="([^"]+)" defer><\/script>/g)].map(([, s]) => readSrc(s)).join('\n');
@@ -363,4 +410,90 @@ test('projects interaction: global preview blocks drag reorder, custom project a
   await flush();
   const saved = h.calls.find(c => c.cmd === 'projects_save');
   assert.deepEqual(Array.from(saved.args.change.router.fallback.default), ['alpha,three', 'alpha,one', 'alpha,two']);
+});
+
+test('FallbackDrag pointer ownership: mismatched pointerId is ignored, second pointerdown takes over', () => {
+  const fd = loadFallbackDrag();
+  const rect = { left: 20, right: 320, top: 100, bottom: 218, width: 300, height: 118 };
+  const commitLog = [];
+  const list = mkList(['a', 'b', 'c'], rect);
+  const doc = mkDoc();
+  const win = mkWin();
+  fd.attach(list, { document: doc, window: win, onReorder: (f, t) => commitLog.push([f, t]) });
+  const handles = () => list.querySelectorAll('.fallback-handle');
+  handles()[0].fire('pointerdown', { button: 0, pointerId: 1, clientX: 30, clientY: 114 });
+  // A move from pointerId 2 must not activate or mutate the gesture.
+  doc.fire('pointermove', { pointerId: 2, clientX: 30, clientY: 210 });
+  assert.equal(list.querySelectorAll('.fallback-item')[0].classList.contains('is-dragging'), false, 'foreign pointer must not start the drag');
+
+  // Second pointerdown takes over: gesture 1 is cleaned up, gesture 2 is live.
+  handles()[1].fire('pointerdown', { button: 0, pointerId: 2, clientX: 30, clientY: 144 });
+  doc.fire('pointermove', { pointerId: 2, clientX: 30, clientY: 108 });
+  assert.equal(list.querySelectorAll('.fallback-item')[1].classList.contains('is-dragging'), true, 'second pointer owns the gesture');
+  // Release of the first pointer is ignored; release of the second commits.
+  doc.fire('pointerup', { pointerId: 1, clientX: 30, clientY: 108 });
+  assert.equal(commitLog.length, 0, 'stale pointer release must not commit');
+  doc.fire('pointerup', { pointerId: 2, clientX: 30, clientY: 108 });
+  assert.deepEqual(commitLog, [[1, 0]]);
+});
+
+test('FallbackDrag cancellation paths: pointercancel, window blur, detach cleanup, and 4px threshold', () => {
+  const fd = loadFallbackDrag();
+  const rect = { left: 20, right: 320, top: 100, bottom: 218, width: 300, height: 118 };
+  const mkHarness = () => {
+    const commitLog = [];
+    const list = mkList(['a', 'b', 'c'], rect);
+    const doc = mkDoc();
+    const win = mkWin();
+    // Pointer events land on the list's parent chain; blur via win.fire.
+    fd.attach(list, { document: doc, window: win, onReorder: (f, t) => commitLog.push([f, t]) });
+    return { commitLog, list, doc, win };
+  };
+  const beginDrag = (h, pid = 1) => {
+    h.list.querySelectorAll('.fallback-handle')[0].fire('pointerdown', { button: 0, pointerId: pid, clientX: 30, clientY: 114 });
+    h.doc.fire('pointermove', { pointerId: pid, clientX: 30, clientY: 210 });
+  };
+
+  // pointercancel cancels: later pointerup commits nothing.
+  const h1 = mkHarness();
+  beginDrag(h1);
+  h1.doc.fire('pointercancel', { pointerId: 1 });
+  h1.doc.fire('pointerup', { pointerId: 1, clientX: 30, clientY: 210 });
+  assert.deepEqual(h1.commitLog, [], 'pointercancel must cancel the gesture');
+
+  // window blur cancels.
+  const h2 = mkHarness();
+  beginDrag(h2);
+  h2.win.fire('blur');
+  h2.doc.fire('pointerup', { pointerId: 1, clientX: 30, clientY: 210 });
+  assert.deepEqual(h2.commitLog, [], 'window blur must cancel the gesture');
+
+  // 4px threshold: sub-threshold moves stay inactive; crossing activates.
+  const h3 = mkHarness();
+  h3.list.querySelectorAll('.fallback-handle')[0].fire('pointerdown', { button: 0, pointerId: 1, clientX: 30, clientY: 114 });
+  h3.doc.fire('pointermove', { pointerId: 1, clientX: 31, clientY: 116 });
+  assert.equal(h3.list.querySelectorAll('.fallback-item')[0].classList.contains('is-dragging'), false, '2px move stays below threshold');
+  h3.doc.fire('pointermove', { pointerId: 1, clientX: 32, clientY: 150 });
+  assert.equal(h3.list.querySelectorAll('.fallback-item')[0].classList.contains('is-dragging'), true, '36px move activates');
+  h3.doc.fire('pointerup', { pointerId: 1, clientX: 32, clientY: 150 });
+  assert.equal(h3.commitLog.length, 1);
+
+  // detach removes listeners: no start after detach.
+  const fresh = mkList(['a', 'b', 'c'], rect);
+  const detachFn = fd.attach(fresh, { document: mkDoc(), window: mkWin(), onReorder: () => {} });
+  detachFn();
+  fresh.querySelectorAll('.fallback-handle')[0].fire('pointerdown', { button: 0, pointerId: 9, clientX: 30, clientY: 114 });
+  assert.equal(fresh.querySelectorAll('.fallback-item')[0].classList.contains('is-dragging'), false, 'detached list must not start drags');
+
+  // double attach guard: attaching twice registers only the first handler.
+  const list5 = mkList(['a', 'b', 'c'], rect);
+  const doc5 = mkDoc();
+  const win5 = mkWin();
+  const commits5 = [];
+  fd.attach(list5, { document: doc5, window: win5, onReorder: (f, t) => commits5.push(['first', f, t]) });
+  fd.attach(list5, { document: doc5, window: win5, onReorder: (f, t) => commits5.push(['second', f, t]) });
+  list5.querySelectorAll('.fallback-handle')[0].fire('pointerdown', { button: 0, pointerId: 1, clientX: 30, clientY: 114 });
+  doc5.fire('pointermove', { pointerId: 1, clientX: 30, clientY: 210 });
+  doc5.fire('pointerup', { pointerId: 1, clientX: 30, clientY: 210 });
+  assert.deepEqual(commits5, [['first', 0, 2]], 'double attach must register only the first handler');
 });

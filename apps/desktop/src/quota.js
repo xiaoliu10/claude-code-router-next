@@ -2911,8 +2911,8 @@
         var li = el('li', 'fallback-item');
         var handle = el('span', 'fallback-handle' + (list.length < 2 ? ' is-disabled' : ''), '⋮⋮');
         handle.setAttribute('aria-hidden', 'true');
-        handle.title = list.length < 2 ? '' : '拖动调整顺序';
-        if (list.length < 2) handle.setAttribute('aria-disabled', 'true');
+        if (list.length >= 2) handle.title = '拖动调整顺序';
+        else handle.setAttribute('aria-disabled', 'true');
         li.appendChild(handle);
         li.appendChild(el('span', 'fallback-order', (i + 1) + '.'));
         li.appendChild(el('span', 'fallback-name', name));
@@ -2992,6 +2992,10 @@
       if (typeof FallbackDrag !== 'undefined') {
         FallbackDrag.attach(fbList, {
           onReorder: function (from, to) { routingCtrl.reorderFallback(key, from, to); },
+          isDisabled: function () {
+            var s = routingCtrl.state();
+            return !s || s.loading || s.flagsSaving || s.savingGroups || s.savingKey === key;
+          },
         });
       }
       fb.appendChild(fbList);

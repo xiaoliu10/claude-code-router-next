@@ -31,11 +31,10 @@
     var children = listEl && listEl.children ? listEl.children : [];
     for (var i = 0; i < children.length; i++) {
       var child = children[i];
-      if (child && child.classList && typeof child.matches === 'function' && child.matches('.fallback-item')) {
-        out.push(child);
-      } else if (child && typeof child.className === 'string' && child.className.split(/\s+/).indexOf('fallback-item') !== -1) {
-        out.push(child);
-      }
+      var isItem = child && (typeof child.matches === 'function'
+        ? child.matches('.fallback-item')
+        : typeof child.className === 'string' && child.className.split(/\s+/).indexOf('fallback-item') !== -1);
+      if (isItem) out.push(child);
     }
     return out;
   }
@@ -55,6 +54,8 @@
 
   function attach(listEl, options) {
     if (!listEl || !options || typeof options.onReorder !== 'function') return function () {};
+    if (listEl.dataset && listEl.dataset.fallbackDrag === 'attached') return function () {};
+    if (listEl.dataset) listEl.dataset.fallbackDrag = 'attached';
     var doc = options.document || (typeof document !== 'undefined' ? document : null);
     var win = options.window || (typeof window !== 'undefined' ? window : null);
     var threshold = typeof options.threshold === 'number' ? options.threshold : 4;
@@ -156,6 +157,10 @@
       cleanup();
     }
 
+    function onLostPointerCapture(e) {
+      if (state && e && state.pointerId != null && e.pointerId === state.pointerId) cleanup();
+    }
+
     function onKeyDown(e) {
       if (e && e.key === 'Escape' && !e.isComposing) {
         if (typeof e.preventDefault === 'function') e.preventDefault();
@@ -195,13 +200,21 @@
       if (win && typeof win.addEventListener === 'function') {
         win.addEventListener('blur', onCancel);
       }
+      // Pointer capture makes a release outside the window deliver pointerup
+      // (or lostpointercapture) instead of leaving the gesture stuck.
+      if (typeof listEl.setPointerCapture === 'function' && state.pointerId != null) {
+        try { listEl.setPointerCapture(state.pointerId); } catch { /* already captured / invalid pointer */ }
+      }
     }
 
     listEl.addEventListener('pointerdown', onPointerDown);
+    listEl.addEventListener('lostpointercapture', onLostPointerCapture);
     return function detach() {
       cleanup();
+      if (listEl.dataset) listEl.dataset.fallbackDrag = '';
       if (typeof listEl.removeEventListener === 'function') {
         listEl.removeEventListener('pointerdown', onPointerDown);
+        listEl.removeEventListener('lostpointercapture', onLostPointerCapture);
       }
     };
   }
