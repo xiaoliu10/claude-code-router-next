@@ -218,7 +218,14 @@ body {
 .route-fallback { margin-top: 6px; }
 .route-fallback-label { font-size: 11px; color: var(--text-3); }
 .fallback-list { margin: 4px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 3px; }
-.fallback-item { display: flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--text-2); }
+.fallback-item { position: relative; display: flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--text-2); border-radius: 4px; }
+.fallback-item.is-dragging { opacity: 0.45; }
+.fallback-item.is-drop-before { box-shadow: inset 0 2px 0 var(--accent); }
+.fallback-item.is-drop-after { box-shadow: inset 0 -2px 0 var(--accent); }
+.fallback-handle { display: inline-flex; align-items: center; justify-content: center; padding: 1px 4px; cursor: grab; touch-action: none; user-select: none; color: var(--text-3); letter-spacing: -1px; border-radius: 3px; }
+.fallback-handle:hover { color: var(--text-1); background: var(--surface-2, rgba(128, 128, 128, 0.12)); }
+.fallback-handle:active { cursor: grabbing; }
+.fallback-handle.is-disabled { cursor: default; opacity: 0.4; pointer-events: none; }
 .fallback-order { color: var(--text-3); font-variant-numeric: tabular-nums; min-width: 14px; text-align: right; }
 .fallback-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .fallback-item .btn { padding: 1px 5px; font-size: 11px; }

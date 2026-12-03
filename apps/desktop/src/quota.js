@@ -695,19 +695,27 @@
       emit();
     }
 
-    function moveFallback(key, index, direction) {
+    function reorderFallback(key, fromIndex, toIndex) {
       if (!snapshot) return;
       var d = ensureDraft(key);
-      var i = toNum(index);
-      var j = i === null ? null : i + (direction < 0 ? -1 : 1);
-      if (i === null || j === null || i < 0 || j < 0 || i >= d.fallback.length || j >= d.fallback.length) return;
+      var from = toNum(fromIndex);
+      var to = toNum(toIndex);
+      if (from === null || to === null || from === to) return;
+      if (!Number.isInteger(from) || !Number.isInteger(to)) return;
+      if (from < 0 || to < 0 || from >= d.fallback.length || to >= d.fallback.length) return;
       var arr = d.fallback.slice();
-      var moved = arr.splice(i, 1)[0];
-      arr.splice(j, 0, moved);
+      var moved = arr.splice(from, 1)[0];
+      arr.splice(to, 0, moved);
       d.fallback = arr;
       d.fallbackDirty = true;
       clearFlash(key);
       emit();
+    }
+
+    function moveFallback(key, index, direction) {
+      var i = toNum(index);
+      if (i === null) return;
+      reorderFallback(key, i, i + (direction < 0 ? -1 : 1));
     }
 
     function resetDraft(key) {
@@ -845,7 +853,7 @@
     return {
       subscribe: subscribe, state: state, refresh: refresh,
       setTarget: setTarget, addFallback: addFallback, removeFallback: removeFallback,
-      moveFallback: moveFallback, resetDraft: resetDraft,
+      moveFallback: moveFallback, reorderFallback: reorderFallback, resetDraft: resetDraft,
       saveRow: saveRow, saveGroups: saveGroups, setFlag: setFlag, createAlias: createAlias,
     };
   }
@@ -2901,6 +2909,11 @@
       refs.fbList.textContent = '';
       list.forEach(function (name, i) {
         var li = el('li', 'fallback-item');
+        var handle = el('span', 'fallback-handle' + (list.length < 2 ? ' is-disabled' : ''), '⋮⋮');
+        handle.setAttribute('aria-hidden', 'true');
+        handle.title = list.length < 2 ? '' : '拖动调整顺序';
+        if (list.length < 2) handle.setAttribute('aria-disabled', 'true');
+        li.appendChild(handle);
         li.appendChild(el('span', 'fallback-order', (i + 1) + '.'));
         li.appendChild(el('span', 'fallback-name', name));
         var up = mkBtn('↑', '上移 ' + name, function () { routingCtrl.moveFallback(key, i, -1); });
@@ -2976,6 +2989,11 @@
       var fb = el('div', 'route-fallback');
       fb.appendChild(el('span', 'route-fallback-label', '回退顺序'));
       var fbList = el('ol', 'fallback-list');
+      if (typeof FallbackDrag !== 'undefined') {
+        FallbackDrag.attach(fbList, {
+          onReorder: function (from, to) { routingCtrl.reorderFallback(key, from, to); },
+        });
+      }
       fb.appendChild(fbList);
       var fbAdd = el('div', 'fallback-add');
       var addInput = document.createElement('input');

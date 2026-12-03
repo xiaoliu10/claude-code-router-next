@@ -552,17 +552,20 @@
       emit();
       return true;
     }
-    function moveFallback(id, scope, scenario, index, direction) {
+    function reorderFallback(id, scope, scenario, fromIndex, toIndex) {
+      if (!Number.isInteger(fromIndex) || !Number.isInteger(toIndex) || fromIndex === toIndex) return false;
       var ctx = fallbackList(id, scope, scenario, false);
       if (!ctx) return false;
-      var i = typeof index === 'number' ? index : NaN;
-      var j = i + (direction < 0 ? -1 : 1);
-      if (!(i >= 0 && j >= 0 && i < ctx.list.length && j < ctx.list.length)) return false;
-      var moved = ctx.list.splice(i, 1)[0];
-      ctx.list.splice(j, 0, moved);
+      if (!(fromIndex >= 0 && toIndex >= 0 && fromIndex < ctx.list.length && toIndex < ctx.list.length)) return false;
+      var moved = ctx.list.splice(fromIndex, 1)[0];
+      ctx.list.splice(toIndex, 0, moved);
       clearFlash(id);
       emit();
       return true;
+    }
+    function moveFallback(id, scope, scenario, index, direction) {
+      var i = typeof index === 'number' && Number.isInteger(index) ? index : NaN;
+      return reorderFallback(id, scope, scenario, i, i + (direction < 0 ? -1 : 1));
     }
 
     function addFamily(id, family) {
@@ -785,7 +788,7 @@
     return {
       subscribe: subscribe, state: state, refresh: refresh, select: select,
       setUseGlobal: setUseGlobal, setTarget: setTarget, setFlag: setFlag, setThreshold: setThreshold,
-      addFallback: addFallback, removeFallback: removeFallback, moveFallback: moveFallback,
+      addFallback: addFallback, removeFallback: removeFallback, moveFallback: moveFallback, reorderFallback: reorderFallback,
       addFamily: addFamily, removeFamily: removeFamily, addAlias: addAlias, removeAlias: removeAlias,
       setTakeoverClient: setTakeoverClient, resetDraft: resetDraft,
       save: save, applyTakeover: applyTakeover,
@@ -1206,8 +1209,20 @@
           card.appendChild(routeInput(label + ' 目标', obj[scenario], scenario));
           card.appendChild(el('div', 'route-fallback-label', '回退顺序'));
           var list = el('ol', 'fallback-list'), entries = obj.fallback && obj.fallback[scenario] || [];
+          if (!global && !busy && typeof FallbackDrag !== 'undefined') {
+            FallbackDrag.attach(list, {
+              onReorder: function (from, to) { controller.reorderFallback(id, scope, scenario, from, to); },
+            });
+          }
           entries.forEach(function (name, i) {
-            var row = el('li', 'fallback-item'); row.appendChild(el('span', 'fallback-order', (i + 1) + '.')); row.appendChild(el('span', 'fallback-name', name));
+            var row = el('li', 'fallback-item');
+            var handleDisabled = global || busy || entries.length < 2;
+            var handle = el('span', 'fallback-handle' + (handleDisabled ? ' is-disabled' : ''), '⋮⋮');
+            handle.setAttribute('aria-hidden', 'true');
+            if (handleDisabled) handle.setAttribute('aria-disabled', 'true');
+            else handle.title = '拖动调整顺序';
+            row.appendChild(handle);
+            row.appendChild(el('span', 'fallback-order', (i + 1) + '.')); row.appendChild(el('span', 'fallback-name', name));
             var up = hintWhen(global, button('↑', function () { controller.moveFallback(id, scope, scenario, i, -1); }, global || i === 0)); up.setAttribute('aria-label', label + ' 上移回退 ' + name);
             var down = hintWhen(global, button('↓', function () { controller.moveFallback(id, scope, scenario, i, 1); }, global || i === entries.length - 1)); down.setAttribute('aria-label', label + ' 下移回退 ' + name);
             var remove = hintWhen(global, button('移除', function () { controller.removeFallback(id, scope, scenario, i); }, global)); remove.setAttribute('aria-label', label + ' 移除回退 ' + name);
