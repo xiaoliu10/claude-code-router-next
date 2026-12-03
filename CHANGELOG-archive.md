@@ -8,6 +8,7 @@ This document archives the older release summaries that fall outside the "latest
 
 | 版本 | 发布内容 |
 | --- | --- |
+| **v2.3.2441** | CCR Desktop 0.1.5 和 Codex 插件 1.0.17 支持在 Codex 订阅卡片确认重置用量。桌面用量面板恢复历史汇总与每日图表，调用记录支持浮动横向滚动条。网页用量页支持每日与按模型切换、自然日筛选，以及最多 50 项的模型排行。 |
 | **v2.3.2440** | Windows x64 桌面客户端 0.1.4 提供从 0.1.3 升级的签名更新。在设置里检查更新后，点击「立即更新」即可安装。 |
 | **v2.3.2439** | Windows x64 版 CCR Desktop 0.1.3 新增签名更新。首次需要手动安装，之后控制中心可检查新版，并提示下载安装。 |
 | **v2.3.2438** | CCR Desktop 0.1.2 和 Codex 插件 1.0.16 在 Codex 订阅卡片新增服务层级选择。默认跟随请求，选择「快速（Fast）」后，后续订阅请求会发送 `priority`。选择「标准」可使用上游默认层级。 |
@@ -88,6 +89,7 @@ This document archives the older release summaries that fall outside the "latest
 
 | Version | Release Details |
 | --- | --- |
+| **v2.3.2441** | CCR Desktop 0.1.5 and the Codex 1.0.17 plugin add a confirmed usage reset on the Codex subscription card. The desktop usage panel recovers historical totals and daily charts and keeps the horizontal scroll control visible for call records. Web usage charts support daily and model views, calendar-day filters, and model rankings of up to 50 entries. |
 | **v2.3.2440** | Windows x64 Desktop 0.1.4 is available as a signed update to 0.1.3. Open Settings to check for the update, then choose Update now. |
 | **v2.3.2439** | CCR Desktop 0.1.3 for Windows x64 adds signed updates. Install this first version manually. The control center can then check for a later version and offer to download and install it. |
 | **v2.3.2438** | CCR Desktop 0.1.2 and the Codex 1.0.16 plugin add a service tier selector to the Codex subscription card. Follow Request is the default. Select Fast to send `priority` on subsequent subscription requests, or Standard to use the upstream default. |
