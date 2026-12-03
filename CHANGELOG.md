@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [2.3.2450] - 2026-12-03
+
+### English
+
+CCR 2.3.2450 and CCR Desktop 0.1.13 fix the Aliyun Token Plan quota display and add drag-to-reorder for Desktop fallback lists. The Aliyun console adapters no longer send a hardcoded workspace id (switchAgent) that belonged to a single account and rejected every other account with BailianGateway.Workspace.NotAuthorised; omitting it lets the gateway resolve the caller's own default workspace. Solo token plans that meter a single monthly window (per1MonthPercentage / per1MonthResetTime) are now parsed into the dedicated monthly slot and render as the "30 days" window instead of returning no data, and the monthly reset is kept out of the 5h/7d staleness checks so it can never expire or relabel unrelated windows. In the Desktop control center, fallback lists on the routing tab and custom project routes can be reordered by dragging a new handle (Pointer Events, same-list only, 4px threshold, drop indicators, Escape / pointer-cancel / blur all cancel the drag); the existing arrow buttons share the same reorder path, dragging never auto-saves, and read-only, busy or single-item lists keep the handle disabled.
+
+### 中文
+
+CCR 2.3.2450 与 CCR Desktop 0.1.13 修复阿里云 Token Plan 用量显示，并为桌面回退列表新增拖拽排序。阿里云 console 适配器不再发送写死的工作区 id（switchAgent）——该常量只属于单一账号，其它账号一律被 BailianGateway.Workspace.NotAuthorised 拒绝；省略后由网关解析调用方自己的默认工作区。按月计量的单人套餐（per1MonthPercentage / per1MonthResetTime）现在解析进专用月度槽位，显示为「30 天」窗口而不再返回空数据；月度重置时间不再进入 5h/7d 的过期判定，不会误杀或误标其它窗口。桌面控制中心的路由页与项目自定义路由的回退列表可拖动新增的手柄排序（Pointer Events、仅限同列表、4px 阈值、放置指示线，Escape / 指针取消 / 失焦均取消拖拽）；原有箭头按钮与拖拽共用同一排序路径，拖拽不会自动保存，只读、忙碌或仅一项的列表手柄保持禁用。
+
+
 ## [2.3.2449] - 2026-12-03
 
 ### English
