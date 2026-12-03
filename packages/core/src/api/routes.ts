@@ -1976,13 +1976,21 @@ function isRateLimitError(text: string, allowAmbiguous = true): boolean {
 // provider can serve it, so it keeps the generic retry/fallback path and the
 // health-store isolation instead of locking every request onto the unpaid
 // model.
+// 401 Unauthorized is likewise a credential state of this specific provider
+// (revoked/expired key), not a malformed request: another provider's
+// credentials can serve the same payload. Treating it as terminal locked
+// clients that use /v1/chat/completions onto a dead key forever (the request
+// itself is valid, so every retry hit the same 401 with no fallback and no
+// health isolation). Managed-plugin auth failures stay recoverable already via
+// the plugin-classified guard above. 400/403 request-rejection semantics are
+// unchanged.
 function isTerminalChatError(error: any): boolean {
   // Managed plugins classify failures within their own account budget. Keep
   // their cross-provider recovery behavior (including exhausted accounts).
   if (isPluginClassifiedError(error)) return false;
   const status = error?.statusCode;
   const rateLimited = error?.isRateLimit && (typeof error.rawBody !== "string" || isRateLimitError(error.rawBody, false));
-  return status >= 400 && status < 500 && status !== 402 && status !== 408 && status !== 429 && !rateLimited;
+  return status >= 400 && status < 500 && status !== 401 && status !== 402 && status !== 408 && status !== 429 && !rateLimited;
 }
 
 const AGY_PLUGIN = "gemini-agy-acp";
