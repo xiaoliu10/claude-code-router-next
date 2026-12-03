@@ -92,6 +92,7 @@ npm install -g @wengine-ai/claude-code-router-next@latest && ccr restart
 
 | Version | Release Details |
 | --- | --- |
+| **v2.3.2449** | CCR 2.3.2449 and CCR Desktop 0.1.12: chat HTTP 401 (revoked/expired provider credential) now retries and fails over with health isolation instead of looping on the dead key (mirrors the 402 handling from 2.3.2448; managed-plugin budgets and 400/403 semantics unchanged). The Desktop usage records table renames the model column to Route and shows the full originalModel → model → upstreamModel chain as wrapped text instead of truncating it. |
 | **v2.3.2448** | CCR 2.3.2448 and Qoder 0.3.7: chat 402 (unpaid account) now retries and fails over instead of looping on the erroring model; the Qoder international card gains daily and automatic check-in; gemini-agy-acp adds an Antigravity TOS compliance audit with regression tests. |
 | **v2.3.2447** | CCR 2.3.2447 and Qoder plugin 0.3.6 show the upstream model display names in the Qoder subscription cards instead of raw routing keys. Visible chips keep the key as a tooltip, hidden rows show both name and key, and missing or blank names fall back to the key. Hide and restore actions still use the stable routing key. |
 | **v2.3.2446** | CCR 2.3.2446 and Gemini OAuth 1.0.15 normalize missing image MIME types across Anthropic tool-result and user images, Gemini inline/file data, and the OAuth plugin. Gemini requests no longer lose inlineData.mime_type or emit data:undefined image URLs. The web console now reports a successful configuration save followed by a Desktop-managed restart as a warning with instructions to restart from CCR Desktop, instead of a misleading save failure. |
@@ -101,7 +102,6 @@ npm install -g @wengine-ai/claude-code-router-next@latest && ccr restart
 | **v2.3.2442** | CCR Desktop 0.1.6 adds searchable provider/model choices for routes and fallbacks, searchable transformer names, and usage filters for client, provider and model. Daily usage bars fit the window width. Switching windows preserves the current provider draft. |
 | **v2.3.2441** | CCR Desktop 0.1.5 and the Codex 1.0.17 plugin add a confirmed usage reset on the Codex subscription card. The desktop usage panel recovers historical totals and daily charts and keeps the horizontal scroll control visible for call records. Web usage charts support daily and model views, calendar-day filters, and model rankings of up to 50 entries. |
 | **v2.3.2440** | Windows x64 Desktop 0.1.4 is available as a signed update to 0.1.3. Open Settings to check for the update, then choose Update now. |
-| **v2.3.2439** | CCR Desktop 0.1.3 for Windows x64 adds signed updates. Install this first version manually. The control center can then check for a later version and offer to download and install it. |
 
 > Only the latest 10 versions are kept here. Older release summaries are archived in [CHANGELOG-archive.md](./CHANGELOG-archive.md); the full detailed changelog is in [CHANGELOG.md](./CHANGELOG.md).
 

@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [2.3.2449] - 2026-12-03
+
+### English
+
+CCR 2.3.2449 and CCR Desktop 0.1.12 contain two reliability fixes. Chat Completions requests that fail with HTTP 401 (a provider's revoked or expired credential) now follow the normal retry and fallback chain instead of aborting immediately: the same payload is valid for another provider, so the router retries once, moves the session to a healthy fallback model, and isolates the failing provider/model in the health store instead of locking every request onto the dead key. This mirrors the HTTP 402 handling from 2.3.2448; managed-plugin account budgets and the 400/403 request-rejection semantics are unchanged. The Desktop control center's usage records table renames the model column to Route and renders the full originalModel → model → upstreamModel chain as wrapped text instead of truncating it, so fallback and family-routing hops are fully visible.
+
+### 中文
+
+CCR 2.3.2449 与 CCR Desktop 0.1.12 包含两项可靠性修复。Chat Completions 请求遇到 HTTP 401（供应商凭据被吊销或过期）时不再直接中止，而是走正常的重试与回退链：同一请求对其他供应商仍然有效，因此路由器会重试一次、把会话切到健康的备用模型，并将失败的供应商/模型写入健康隔离，不再让每个请求都死锁在失效的 key 上。这与 2.3.2448 对 HTTP 402 的处理保持一致；托管插件的账号预算与 400/403 的请求拒绝语义均不变。桌面控制中心的调用记录表将「模型」列改名为「路由」，并把完整的 originalModel → model → upstreamModel 链以自动换行的文本完整展示，不再截断，回退与家族路由的跳变全程可见。
+
+
 ## [2.3.2448] - 2026-12-02
 
 ### English
