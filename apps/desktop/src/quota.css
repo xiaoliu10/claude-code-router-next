@@ -334,7 +334,7 @@ body {
 .records-table td { padding: 2px 4px; color: var(--text-2); border-bottom: 1px solid var(--border); white-space: nowrap; }
 .records-table tr:last-child td { border-bottom: none; }
 .records-table td.num, .records-table th.num { text-align: right; }
-.records-table td.cell-truncate { max-width: 170px; overflow: hidden; text-overflow: ellipsis; }
+.records-table td.cell-route { max-width: 280px; white-space: normal; overflow-wrap: anywhere; }
 .record-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); vertical-align: middle; }
 .record-dot[data-tone="error"] { background: var(--danger); }
 
