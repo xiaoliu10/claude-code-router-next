@@ -512,10 +512,10 @@ function extractTokenPlanQuota(data: any): ProviderQuotaResult | null {
   const resetMonthly = pickNumber(data, FIELD_MONTHLY_RESET);
   if (resetMonthly !== undefined) {
     const iso = tryParseDate(resetMonthly);
-    if (iso) {
-      result.resetTimeMonthly = iso;
-      if (!result.resetTime) result.resetTime = iso;
-    }
+    // Keep the monthly reset exclusively in resetTimeMonthly. resetTime feeds
+    // the 5h/7d staleness check and is published as reset5h/reset7d, so copying
+    // a monthly date there would expire unrelated windows and mislabel resets.
+    if (iso) result.resetTimeMonthly = iso;
   }
 
   const reset5h = pickNumber(data, FIELD_5H_RESET);
@@ -540,6 +540,7 @@ function extractTokenPlanQuota(data: any): ProviderQuotaResult | null {
     result.totalBalance === undefined &&
     result.usedMonthlyBalance === undefined &&
     result.limitMonthly === undefined &&
+    result.resetTimeMonthly === undefined &&
     result.resetTime === undefined
   ) {
     return null;

@@ -1430,9 +1430,67 @@ describe("Aliyun token plan monthly window and workspace scoping", () => {
     expect(params.Data.cornerstoneParam.switchAgent).toBeUndefined();
   });
 
-  it("returns null for a NotAuthorised workspace envelope", () => {
-    const payload = { data: { success: false, errorCode: "BailianGateway.Workspace.NotAuthorised" } };
+  it("returns null for a NotAuthorised workspace envelope even when it carries usage", () => {
+    // The nested fraction makes this fixture fail if the gateway-error guard is
+    // ever bypassed: a rejected response must never be mined for quota.
+    const payload = {
+      data: {
+        success: false,
+        errorCode: "BailianGateway.Workspace.NotAuthorised",
+        DataV2: { data: { data: { per1MonthPercentage: 0.42, per1MonthResetTime: 1797436800000 } } },
+      },
+    };
     expect(parseAliyunTokenPlanUsage(payload)).toBeNull();
   });
-});
 
+  it("keeps the monthly reset out of resetTime so 5h/7d windows stay independent", () => {
+    const payload = {
+      data: { DataV2: { data: { data: {
+        per5HourPercentage: 0.25,
+        per1MonthPercentage: 0.5,
+        per1MonthResetTime: 1797436800000,
+      } } } },
+    };
+    const result = parseAliyunTokenPlanUsage(payload)!;
+    expect(result.usedDailyBalance).toBe(25);
+    expect(result.usedMonthlyBalance).toBe(50);
+    expect(result.resetTimeMonthly).toBe(new Date(1797436800000).toISOString());
+    // resetTime drives the 5h/7d staleness check and is published as
+    // reset5h/reset7d — a monthly date must never leak into it.
+    expect(result.resetTime).toBeUndefined();
+    expect(result.resetTime7d).toBeUndefined();
+  });
+
+  it("retains a monthly-reset-only sample", () => {
+    const payload = {
+      data: { DataV2: { data: { data: { per1MonthResetTime: 1797436800000 } } } },
+    };
+    const result = parseAliyunTokenPlanUsage(payload);
+    expect(result).not.toBeNull();
+    expect(result!.resetTimeMonthly).toBe(new Date(1797436800000).toISOString());
+    expect(result!.resetTime).toBeUndefined();
+  });
+
+  it("omits switchAgent on the coding-plan console request", async () => {
+    let capturedUrl = "";
+    let capturedBody = "";
+    globalThis.fetch = vi.fn(async (u: any, init: any) => {
+      capturedUrl = String(u);
+      capturedBody = String(init?.body ?? "");
+      return new Response(JSON.stringify({ data: { DataV2: { data: { codingPlanInstanceInfos: [] } } } }), { status: 200 });
+    }) as any;
+
+    const dashscope = "https://dashscope.aliyuncs.com/apps/anthropic/v1/messages";
+    const adapter = getQuotaAdapter(dashscope);
+    expect(adapter).not.toBeNull();
+    await adapter!.queryQuota(
+      { name: "dashscope", baseUrl: dashscope, apiKey: "k", models: [], quotaToken: "cna=abc" } as any,
+      5000
+    );
+
+    expect(capturedUrl).toContain("bailian-cs.console.aliyun.com");
+    const params = JSON.parse(decodeURIComponent(capturedBody.match(/params=([^&]+)/)![1]));
+    expect(params.Api).toBe("zeldaEasy.broadscope-bailian.codingPlan.queryCodingPlanInstanceInfoV2");
+    expect(params.Data.cornerstoneParam.switchAgent).toBeUndefined();
+  });
+});

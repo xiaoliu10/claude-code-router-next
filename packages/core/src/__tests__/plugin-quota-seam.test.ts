@@ -7,6 +7,7 @@ import { registerAdminRoutes } from "../ccr/admin-routes";
 import { loadInstalledPlugins } from "../provider-plugins/loader";
 import { ActiveProbeService } from "../services/active-probe";
 import { clearQuotaStore, getAllQuotaResults, storeQuotaResult } from "../services/quota-store";
+import { parseAliyunTokenPlanUsage } from "../services/quota-adapters";
 import {
   hasFreshPluginQuota,
   pollPluginQuota,
@@ -480,5 +481,73 @@ describe("plugin quota TTL cache (unit)", () => {
     expect(fetchQuota).toHaveBeenCalledTimes(1);
     expect(getAllQuotaResults().find((q) => q.provider === "p")).toBeUndefined();
     expect(hasFreshPluginQuota("p")).toBe(true);
+  });
+});
+
+describe("Aliyun monthly reset does not leak into 5h/7d projections", () => {
+  let configDir: string;
+  let server: Server;
+
+  beforeEach(() => {
+    configDir = mkdtempSync(join(tmpdir(), "ccr-aliyun-monthly-"));
+    writePlugin(configDir);
+    resetPluginQuotaCache();
+    clearQuotaStore();
+    (globalThis as any).__quotaCalls = 0;
+    (globalThis as any).__quotaThrow = false;
+    readConfigFileMock.mockReset();
+  });
+
+  afterEach(async () => {
+    await server?.app.close();
+    rmSync(configDir, { recursive: true, force: true });
+    resetPluginQuotaCache();
+    clearQuotaStore();
+    delete (globalThis as any).__quotaCalls;
+    delete (globalThis as any).__quotaFigures;
+    delete (globalThis as any).__quotaThrow;
+  });
+
+  // Feed the REAL Aliyun parser, then the store, then the route — the same path
+  // the adapter uses. Injecting hand-built figures would bypass the parser and
+  // let a monthly->resetTime leak pass unnoticed.
+  const rowFromUsage = async (usage: Record<string, unknown>) => {
+    const parsed = parseAliyunTokenPlanUsage({ data: { DataV2: { data: { data: usage } } } });
+    (globalThis as any).__quotaFigures = parsed;
+    ({ server } = await buildAdminRuntime(configDir));
+    const res = await server.app.inject({ method: "GET", url: "/api/providers/quota" });
+    expect(res.statusCode).toBe(200);
+    return res.json().quotas.find((q: any) => q.provider === "fake-sub");
+  };
+
+  it("publishes a monthly-only reset as reset30d, never as reset7d", async () => {
+    const monthlyMs = Date.now() + 20 * 24 * 60 * 60 * 1000;
+    const monthly = new Date(monthlyMs).toISOString();
+    const quota = await rowFromUsage({ per1MonthPercentage: 0.5, per1MonthResetTime: monthlyMs });
+    expect(quota.used30d).toBe(50);
+    expect(quota.limit30d).toBe(100);
+    expect(quota.reset30d).toBe(monthly);
+    expect(quota.reset7d).toBeUndefined();
+    expect(quota.reset5h).toBeUndefined();
+  });
+
+  it("never publishes a monthly reset as reset5h for a 5h sample without its own reset", async () => {
+    const monthlyMs = Date.now() + 20 * 24 * 60 * 60 * 1000;
+    const monthly = new Date(monthlyMs).toISOString();
+    const quota = await rowFromUsage({ per5HourPercentage: 0.25, per1MonthPercentage: 0.5, per1MonthResetTime: monthlyMs });
+    expect(quota.used5h).toBe(25);
+    expect(quota.limit5h).toBe(100);
+    expect(quota.reset5h).toBeUndefined();
+    expect(quota.reset30d).toBe(monthly);
+  });
+
+  it("keeps 5h usage alive when the monthly window has already expired", async () => {
+    const pastMs = Date.now() - 24 * 60 * 60 * 1000;
+    const quota = await rowFromUsage({ per5HourPercentage: 0.25, per1MonthPercentage: 1, per1MonthResetTime: pastMs });
+    // The expired monthly sample is dropped, but it must not age out the 5h row.
+    expect(quota.used5h).toBe(25);
+    expect(quota.limit5h).toBe(100);
+    expect(quota.used30d).toBeUndefined();
+    expect(quota.limit30d).toBeUndefined();
   });
 });
