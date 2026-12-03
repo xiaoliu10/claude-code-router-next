@@ -462,6 +462,9 @@ function recordsHarness() {
     i === 2 ? { status: 'error', errorMessage: '上游提供方返回 429', ttftMs: null, tokensPerSecond: null } : {},
   ));
   all[3].usageEstimated = true;
+  // Route hops on row 1: the route cell must render the full chain as text.
+  all[1].originalModel = 'orig-model';
+  all[1].upstreamModel = 'up-model';
   return harness({ usage_records: args => {
     const page = Math.max(1, args.page || 1);
     const size = Math.min(50, Math.max(1, args.pageSize || 20));
@@ -758,10 +761,20 @@ test('interaction: records table never echoes responseBody/sessionId and keeps X
   assert.match(estimatedRow.children[4].textContent, /^\d/);
   assert.match(estimatedRow.children[5].textContent, /^\d/);
   assert.match(estimatedRow.children[4].title, /^\d/);
-  // Model chain column: originalModel/routed model chain in text, full chain as title.
+  // Route column: header renamed, full originalModel/routed chain rendered as text (no truncation).
+  const headerCells = recordsCard(body).querySelectorAll('th');
+  assert.equal(headerCells.length, 12);
+  assert.equal(headerCells[2].textContent, '路由');
   const modelCell = rows[0].children[2];
-  assert.equal(modelCell.className.includes('cell-truncate'), true);
+  assert.equal(modelCell.className.includes('cell-route'), true);
+  assert.equal(modelCell.className.includes('cell-truncate'), false);
+  assert.equal(modelCell.textContent, '<b>bold</b>-model');
   assert.equal(modelCell.title, '<b>bold</b>-model');
+  // A record with hops renders the full originalModel → model → upstreamModel chain.
+  const routedCell = rows[1].children[2];
+  assert.equal(routedCell.className.includes('cell-route'), true);
+  assert.equal(routedCell.textContent, 'orig-model → <b>bold</b>-model → up-model');
+  assert.equal(routedCell.title, routedCell.textContent);
 });
 
 test('interaction: records empty period shows the shared empty note and disables both pager buttons', async () => {

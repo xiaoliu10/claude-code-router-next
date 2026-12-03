@@ -1049,7 +1049,7 @@
       records: Array.isArray(s.records) ? s.records.map(normalizeRecord) : [],
     };
   }
-  // Model column shows the routing chain originalModel → model → upstreamModel;
+  // Route column shows the routing chain originalModel → model → upstreamModel;
   // adjacent identical legs collapse so an unchanged route doesn't read as a
   // "m → m" hop (mirrors the Web usage table).
   function modelChain(r) {
@@ -3371,7 +3371,7 @@
       var t = new Date(s);
       return Number.isNaN(t.getTime()) ? s : formatClock(t.getTime());
     }
-    var RECORD_HEADERS = ['时间', '提供方', '模型', '客户端', '输入（未命中）', '输出', '缓存读', '缓存写', '耗时', 'TTFT', '速度', '状态'];
+    var RECORD_HEADERS = ['时间', '提供方', '路由', '客户端', '输入（未命中）', '输出', '缓存读', '缓存写', '耗时', 'TTFT', '速度', '状态'];
     function recordsTokenCell(value) {
       return {
         text: value == null ? '—' : formatCompact(value),
@@ -3403,7 +3403,7 @@
         tr.appendChild(timeTd);
         tr.appendChild(el('td', null, r.provider));
         var chain = modelChain(r);
-        var modelTd = el('td', 'cell-truncate', chain);
+        var modelTd = el('td', 'cell-route', chain);
         modelTd.title = chain;
         tr.appendChild(modelTd);
         tr.appendChild(el('td', null, clientLabel(r.clientType)));
