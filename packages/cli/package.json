@@ -1,6 +1,6 @@
 {
   "name": "@wengine-ai/claude-code-router-next",
-  "version": "2.3.2450",
+  "version": "2.3.2451",
   "description": "CLI for Claude Code Router",
   "bin": {
     "ccr": "dist/cli.js"

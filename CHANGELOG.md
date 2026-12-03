@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [2.3.2451] - 2026-12-03
+
+### English
+
+CCR 2.3.2451 and CCR Desktop 0.1.14 are a packaging correction for 2.3.2450 / 0.1.13. The npm artifacts of 2.3.2450 were built before the version bump, so the CLI binary still embedded the 2.3.2449 version constant: the update checker reported an update forever and the UI could loop on "update available" while reinstalling the same bytes. 2.3.2451 rebuilds every artifact after the bump (the embedded version now matches the published one) and carries the exact same functional changes as 2.3.2450 — the Aliyun Token Plan quota fix (caller-workspace scoping and the monthly "30 days" window) and Desktop drag-to-reorder fallback lists. Desktop 0.1.14 rebuilds the bundled runtime on both platforms for consistency; no other behavior changes.
+
+### 中文
+
+CCR 2.3.2451 与 CCR Desktop 0.1.14 是对 2.3.2450 / 0.1.13 的打包修正。2.3.2450 的 npm 产物在升版之前构建，CLI 二进制内嵌的版本常量仍是 2.3.2449：更新检查永远提示有新版，UI 可能在「立即更新」后重装同样的字节并再次提示，形成循环。2.3.2451 在升版之后重新构建全部产物（内嵌版本与发布版本一致），功能改动与 2.3.2450 完全相同——阿里云 Token Plan 用量修复（调用方工作区归属 + 月度「30 天」窗口）与桌面回退列表拖拽排序。Desktop 0.1.14 同步重建两平台的内嵌 runtime 保持一致；无其它行为变化。
+
+
 ## [2.3.2450] - 2026-12-03
 
 ### English
