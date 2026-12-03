@@ -414,7 +414,11 @@ describe("AliyunTokenPlanQuotaAdapter official sec_token request", () => {
     expect(cornerstoneParam.protocol).toBe("V2");
     expect(cornerstoneParam.console).toBe("ONE_CONSOLE");
     expect(cornerstoneParam.productCode).toBe("p_efm");
-    expect(cornerstoneParam.switchAgent).toBe(10736808);
+    // A hardcoded switchAgent pins the request to one account's workspace and
+    // makes every other account fail with BailianGateway.Workspace.NotAuthorised.
+    // The console derives it from the URL, so the adapter must omit it and let
+    // the gateway resolve the caller's own default workspace.
+    expect(cornerstoneParam.switchAgent).toBeUndefined();
     expect(cornerstoneParam.switchUserType).toBe(3);
     expect(cornerstoneParam.domain).toBe("bailian.console.aliyun.com");
     expect(cornerstoneParam.consoleSite).toBe("BAILIAN_ALIYUN");
@@ -1347,3 +1351,88 @@ describe("OpenAiBillingQuotaAdapter", () => {
     expect(await adapter.queryQuota(p, 1000)).toBeNull();
   });
 });
+
+describe("Aliyun token plan monthly window and workspace scoping", () => {
+  const url = "https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic/v1/messages";
+
+  it("parses a monthly-only usage payload into the monthly slot", () => {
+    // Real solo/essential payload: no 5-hour and no weekly percentage.
+    const payload = {
+      data: { DataV2: { data: { data: {
+        per1MonthPercentage: 0.6990203466222222,
+        per1MonthResetTime: 1797436800000,
+      } } } },
+    };
+    const result = parseAliyunTokenPlanUsage(payload);
+    expect(result).not.toBeNull();
+    expect(result!.usedMonthlyBalance).toBe(69.9);
+    expect(result!.limitMonthly).toBe(100);
+    expect(result!.resetTimeMonthly).toBe(new Date(1797436800000).toISOString());
+    // Must not borrow the 5h/7d slots for a monthly figure.
+    expect(result!.usedDailyBalance).toBeUndefined();
+    expect(result!.limitDaily).toBeUndefined();
+    expect(result!.usedBalance).toBeUndefined();
+    expect(result!.totalBalance).toBeUndefined();
+  });
+
+  it("keeps 5h/7d parsing intact alongside a monthly window", () => {
+    const payload = {
+      data: { DataV2: { data: { data: {
+        per5HourPercentage: 0.1,
+        per1WeekPercentage: 0.2,
+        per1MonthPercentage: 0.3,
+      } } } },
+    };
+    const result = parseAliyunTokenPlanUsage(payload)!;
+    expect(result.usedDailyBalance).toBe(10);
+    expect(result.usedBalance).toBe(20);
+    expect(result.usedMonthlyBalance).toBe(30);
+    expect(result.limitMonthly).toBe(100);
+  });
+
+  it("omits switchAgent on the official gateway request", async () => {
+    let capturedUrl = "";
+    let capturedBody = "";
+    globalThis.fetch = vi.fn(async (u: any, init: any) => {
+      capturedUrl = String(u);
+      capturedBody = String(init?.body ?? "");
+      return new Response(JSON.stringify({ data: { DataV2: { data: { data: { per1MonthPercentage: 0.5 } } } } }), { status: 200 });
+    }) as any;
+
+    const adapter = getQuotaAdapter(url);
+    await adapter!.queryQuota(
+      { name: "aliyun", baseUrl: url, apiKey: "k", models: [], quotaToken: "cna=abc", quotaSecToken: "sec-token" } as any,
+      5000
+    );
+
+    expect(capturedUrl).toContain("bailian-cs.console.aliyun.com");
+    const params = JSON.parse(decodeURIComponent(capturedBody.match(/params=([^&]+)/)![1]));
+    expect(params.Data.cornerstoneParam.switchAgent).toBeUndefined();
+  });
+
+  it("omits switchAgent on the legacy gateway request", async () => {
+    let capturedUrl = "";
+    let capturedBody = "";
+    globalThis.fetch = vi.fn(async (u: any, init: any) => {
+      capturedUrl = String(u);
+      capturedBody = String(init?.body ?? "");
+      return new Response(JSON.stringify({ data: { DataV2: { data: { data: { per1MonthPercentage: 0.5 } } } } }), { status: 200 });
+    }) as any;
+
+    const adapter = getQuotaAdapter(url);
+    await adapter!.queryQuota(
+      { name: "aliyun", baseUrl: url, apiKey: "k", models: [], quotaToken: "cna=abc" } as any,
+      5000
+    );
+
+    expect(capturedUrl).toContain("cs-data.qianwenai.com");
+    const params = JSON.parse(decodeURIComponent(capturedBody.match(/params=([^&]+)/)![1]));
+    expect(params.Data.cornerstoneParam.switchAgent).toBeUndefined();
+  });
+
+  it("returns null for a NotAuthorised workspace envelope", () => {
+    const payload = { data: { success: false, errorCode: "BailianGateway.Workspace.NotAuthorised" } };
+    expect(parseAliyunTokenPlanUsage(payload)).toBeNull();
+  });
+});
+

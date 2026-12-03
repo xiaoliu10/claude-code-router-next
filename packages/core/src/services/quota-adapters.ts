@@ -362,7 +362,11 @@ class AliyunCodingPlanQuotaAdapter extends BaseQuotaAdapter {
           protocol: "V2",
           console: "ONE_CONSOLE",
           productCode: "p_efm",
-          switchAgent: 10736808,
+          // Never pin switchAgent: the console derives it from the URL's
+          // workspace id, and a hardcoded value belongs to one account only.
+          // Sending it makes every other account fail with
+          // BailianGateway.Workspace.NotAuthorised; omitting it lets the
+          // gateway resolve the caller's own default workspace.
           switchUserType: 3,
           domain: "bailian.console.aliyun.com",
           consoleSite: "BAILIAN_ALIYUN",
@@ -467,8 +471,12 @@ export function parseAliyunTokenPlanUsage(payload: any): ProviderQuotaResult | n
 // [0,1]; the reset fields are ms-epoch timestamps.
 const FIELD_5H_PERCENTAGE = ["per5HourPercentage", "per5HourUsedPercentage", "fiveHourPercentage"];
 const FIELD_7D_PERCENTAGE = ["per1WeekPercentage", "perWeekPercentage", "per1WeekUsedPercentage"];
+// Solo token plans (e.g. the "essential" tier) meter a single monthly window
+// and report neither a 5-hour nor a weekly percentage.
+const FIELD_MONTHLY_PERCENTAGE = ["per1MonthPercentage", "perMonthPercentage", "per1MonthUsedPercentage"];
 const FIELD_5H_RESET = ["per5HourResetTime", "per5HourNextResetTime", "fiveHourResetTime"];
 const FIELD_7D_RESET = ["per1WeekResetTime", "per1WeekNextResetTime", "perWeekResetTime"];
+const FIELD_MONTHLY_RESET = ["per1MonthResetTime", "per1MonthNextResetTime", "perMonthResetTime"];
 
 function extractTokenPlanQuota(data: any): ProviderQuotaResult | null {
   if (!data || typeof data !== "object") return null;
@@ -492,6 +500,24 @@ function extractTokenPlanQuota(data: any): ProviderQuotaResult | null {
     result.totalBalance = 100;
   }
 
+  // Monthly window: fraction -> percentage display in the dedicated monthly
+  // slot, which projects to limit30d/used30d ("30 天") instead of borrowing the
+  // 7-day slot and mislabelling a monthly figure as weekly.
+  const pctMonthly = pickNumber(data, FIELD_MONTHLY_PERCENTAGE);
+  if (pctMonthly !== undefined) {
+    result.usedMonthlyBalance = fractionToPercent(pctMonthly);
+    result.limitMonthly = 100;
+  }
+
+  const resetMonthly = pickNumber(data, FIELD_MONTHLY_RESET);
+  if (resetMonthly !== undefined) {
+    const iso = tryParseDate(resetMonthly);
+    if (iso) {
+      result.resetTimeMonthly = iso;
+      if (!result.resetTime) result.resetTime = iso;
+    }
+  }
+
   const reset5h = pickNumber(data, FIELD_5H_RESET);
   if (reset5h !== undefined) {
     const iso = tryParseDate(reset5h);
@@ -512,6 +538,8 @@ function extractTokenPlanQuota(data: any): ProviderQuotaResult | null {
     result.limitDaily === undefined &&
     result.usedBalance === undefined &&
     result.totalBalance === undefined &&
+    result.usedMonthlyBalance === undefined &&
+    result.limitMonthly === undefined &&
     result.resetTime === undefined
   ) {
     return null;
@@ -667,7 +695,8 @@ class AliyunTokenPlanQuotaAdapter extends BaseQuotaAdapter {
           // Keep the stable console routing fields aligned with the coding-plan
           // request, which targets the same BroadScope gateway.
           productCode: "p_efm",
-          switchAgent: 10736808,
+          // See queryOfficialEndpoint: switchAgent must stay unset so the
+          // gateway scopes the call to the caller's own workspace.
           switchUserType: 3,
           domain: "bailian.console.aliyun.com",
           consoleSite: "BAILIAN_ALIYUN",
