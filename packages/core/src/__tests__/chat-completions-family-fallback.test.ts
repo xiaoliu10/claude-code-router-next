@@ -47,7 +47,10 @@ type RouterOverrides = {
   default?: string;
   enableFallback?: boolean;
   fallback?: RouterFallbackConfig;
-  families?: typeof router.families & { opus: { fallback?: RouterFallbackConfig } };
+  families?: typeof router.families & {
+    opus: { fallback?: RouterFallbackConfig };
+    sonnet?: { fallback?: RouterFallbackConfig };
+  };
 };
 
 async function buildServer({
@@ -79,6 +82,7 @@ const rateLimited = upstreamError(429, "rate_limit_exceeded", "too many requests
 const callerError = upstreamError(400, "invalid_request_error", "invalid request parameter");
 const channelDisabled = upstreamError(403, "channel_disabled", "channel is disabled");
 const paymentRequired = upstreamError(402, "insufficient_balance", "account balance exhausted");
+const unauthorized = upstreamError(401, "authentication_error", "invalid api key");
 
 function mockUpstreams(failures: Record<string, ReturnType<typeof upstreamError>> = {}) {
   const attempts: string[] = [];
@@ -280,6 +284,87 @@ describe("/v1/chat/completions family routing and fallback", () => {
     ]);
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({ model: "global-second" });
+  });
+
+  it("fails over on HTTP 401 (invalid provider credential) and records the health failure", async () => {
+    const attempts = mockUpstreams({ "direct-model": unauthorized });
+    const response = await sendChat(await buildServer({ fallback: globalFallback }), "primary,direct-model");
+
+    expect(attempts).toEqual([
+      "primary.example.com/direct-model", "primary.example.com/direct-model", "global.example.com/global-second",
+    ]);
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ model: "global-second", choices: [{ message: { content: "reply from global-second" } }] });
+    const state = getHealthStore().getAllStates().find((s) => s.provider === "primary" && s.model === "direct-model");
+    expect(state?.failureCount).toBeGreaterThan(0);
+    expect(state?.status).toBe("open");
+  });
+
+  it("continues the fallback chain past a 401 candidate", async () => {
+    const attempts = mockUpstreams({ "direct-model": unavailable, "global-first": unauthorized });
+    const server = await buildServer({ fallback: { default: ["global,global-first", "global,global-second"] } });
+    const response = await sendChat(server, "direct-model");
+
+    expect(attempts).toEqual([
+      "primary.example.com/direct-model", "primary.example.com/direct-model",
+      "global.example.com/global-first", "global.example.com/global-first",
+      "global.example.com/global-second",
+    ]);
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ model: "global-second" });
+  });
+
+  it("fails over a family alias whose primary credential is rejected with 401", async () => {
+    // Mirrors the live 190 incident: ccr-sonnet's primary key is dead; the
+    // request must retry once then serve the family fallback instead of
+    // throwing the 401 on every retry with no fallback.
+    const attempts = mockUpstreams({ "sonnet-model": unauthorized });
+    const server = await buildServer({
+      routerOverrides: {
+        families: {
+          ...router.families,
+          sonnet: { ...router.families.sonnet, fallback: { default: ["family,family-first"] } },
+        },
+      },
+    });
+    const response = await sendChat(server, "ccr-sonnet");
+
+    expect(attempts).toEqual([
+      "primary.example.com/sonnet-model", "primary.example.com/sonnet-model",
+      "family.example.com/family-first",
+    ]);
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ model: "family-first" });
+  });
+
+  it("still surfaces the real 401 when every provider rejects the credential", async () => {
+    // Failover must not manufacture a 200: with the primary and the sole
+    // fallback both returning 401, the client gets the upstream error body
+    // after the bounded double-retry budget (2(N+1) calls for N=1).
+    const attempts = mockUpstreams({ "direct-model": unauthorized, "global-second": unauthorized });
+    const response = await sendChat(await buildServer({ fallback: globalFallback }), "primary,direct-model");
+
+    expect(attempts).toEqual([
+      "primary.example.com/direct-model", "primary.example.com/direct-model",
+      "global.example.com/global-second", "global.example.com/global-second",
+    ]);
+    expect(response.statusCode).toBe(401);
+    expect(response.json()).toEqual(unauthorized.body);
+  });
+
+  it("treats a rate-limit-flavored 401 body as a cooldown, not a hard failure", async () => {
+    const attempts = mockUpstreams({
+      "direct-model": upstreamError(401, "rate_limit_error", "rate limit exceeded"),
+    });
+    const response = await sendChat(await buildServer({ fallback: globalFallback }), "primary,direct-model");
+
+    expect(attempts).toEqual([
+      "primary.example.com/direct-model", "primary.example.com/direct-model", "global.example.com/global-second",
+    ]);
+    expect(response.statusCode).toBe(200);
+    const state = getHealthStore().getAllStates().find((s) => s.provider === "primary" && s.model === "direct-model");
+    expect(state?.status).toBe("open");
+    expect(state?.rateLimitUntil).toBeGreaterThan(Date.now());
   });
 
   it("returns a terminal fallback error without replaying the fallback chain", async () => {
