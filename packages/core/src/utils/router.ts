@@ -943,11 +943,18 @@ const getUseModel = async (
     : requestedModel
   ).replace(/\[1m\]$/i, '');
   const normalizedModelPart = requestedModelPart.toLowerCase();
+  // A qualified "provider,model" request names its owner. The scan below only
+  // canonicalizes that provider's own catalog spelling; it must never let an
+  // earlier provider that merely re-exposes the same model id claim the request.
+  const requestedProviderPart = hasProviderPrefix
+    ? requestedModel.slice(0, requestedModel.indexOf(',')).trim().toLowerCase()
+    : '';
   let owningProvider: any = undefined;
   let canonicalModelId: string | undefined;
   if (!isStrictProject && normalizedModelPart) {
     for (const provider of providers) {
       if (provider?.enabled === false || !Array.isArray(provider?.models)) continue;
+      if (requestedProviderPart && String(provider?.name ?? '').toLowerCase() !== requestedProviderPart) continue;
       // The CLI advertises these aliases on its own loopback provider. That
       // entry is a client-facing address, not an upstream owner for Chat.
       if (req.pathname?.endsWith('/v1/chat/completions') && isCcrSelfProvider(provider)) continue;

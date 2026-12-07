@@ -173,3 +173,61 @@ describe("family routing does not hijack exact provider models", () => {
     expect(await routeModel("gemini-oauth,claude-opus-5-5", { models: { "gemini-oauth,claude-opus-5-5": FAMILY_MODEL } })).toBe("gemini-oauth,claude-opus-5-5");
   });
 });
+
+async function routeWithProviders(model: string, providers: any[], routerOverrides: Record<string, any> = {}): Promise<string | undefined> {
+  const config = new ConfigService({
+    useJsonFile: false,
+    initialConfig: {
+      providers,
+      Router: { enableFamilyRouting: true, enableFallback: false, families: { sonnet: { default: FAMILY_MODEL } }, ...routerOverrides },
+    },
+  });
+  const req = routeRequest(model);
+  await router(req as any, undefined, { configService: config });
+  return (req.body as any).model;
+}
+
+describe("an explicit provider prefix owns the request over same-name models of earlier providers", () => {
+  const REMOTE = { name: "vllm-remote", enabled: true, models: ["qwen3.8-27b"] };
+  const LOCAL = { name: "local-llamacpp", enabled: true, models: ["Qwen3.8-27B"] };
+
+  it("routes a qualified name to the named provider, not the first provider exposing the model", async () => {
+    // Reported on a real host: the remote vLLM provider listed first re-exposed
+    // the local server's model id, so "local-llamacpp,Qwen3.8-27B" was rewritten
+    // to the remote provider and failed with a fetch error.
+    expect(await routeWithProviders("local-llamacpp,Qwen3.8-27B", [REMOTE, LOCAL])).toBe("local-llamacpp,Qwen3.8-27B");
+  });
+
+  it("keeps first-owner semantics for bare exact names", async () => {
+    expect(await routeWithProviders("Qwen3.8-27B", [REMOTE, LOCAL])).toBe("vllm-remote,qwen3.8-27b");
+  });
+
+  it("still canonicalizes the named provider's own catalog spelling", async () => {
+    expect(await routeWithProviders("local-llamacpp,qwen3.8-27b", [REMOTE, LOCAL])).toBe("local-llamacpp,Qwen3.8-27B");
+    expect(await routeWithProviders(" Local-llamaCpp ,qwen3.8-27b[1m]", [REMOTE, LOCAL])).toBe("local-llamacpp,Qwen3.8-27B");
+  });
+
+  it("applies the same rule to claude-family ids another provider also exposes", async () => {
+    const FIRST = { name: "gemini-oauth", enabled: true, models: ["claude-opus-5-5"] };
+    const SECOND = { name: "second", enabled: true, models: ["claude-opus-5-5"] };
+    expect(await routeWithProviders("second,claude-opus-5-5", [FIRST, SECOND], { families: { opus: { default: FAMILY_MODEL } } })).toBe("second,claude-opus-5-5");
+    expect(await routeWithProviders("claude-opus-5-5", [FIRST, SECOND], { families: { opus: { default: FAMILY_MODEL } } })).toBe("gemini-oauth,claude-opus-5-5");
+  });
+
+  it("keeps first-owner semantics for a whitespace-only provider part (review probe)", async () => {
+    // " ,model" trims to an empty prefix, which disables the guard: the
+    // pre-existing leniency is load-bearing for backward compatibility, so a
+    // refactor of hasProviderPrefix/trim must not silently tighten it.
+    expect(await routeWithProviders(" ,qwen3.8-27b", [REMOTE, LOCAL])).toBe("vllm-remote,qwen3.8-27b");
+  });
+
+  it("no longer re-owns a qualified name by a different provider when the named one lacks the model", async () => {
+    // "glm,claude-opus-5-5": glm does not list the id, gemini-oauth does. Before
+    // the fix the request was silently rewritten to gemini-oauth. Now no owner
+    // matches, so the documented family-mapping precedence applies instead.
+    expect(await routeWithProviders("glm,claude-opus-5-5", [
+      { name: "gemini-oauth", enabled: true, models: ["claude-opus-5-5"] },
+      { name: "glm", enabled: true, models: ["glm-5.3-flash"] },
+    ], { families: { opus: { default: "glm,glm-5.3-flash" } } })).toBe("glm,glm-5.3-flash");
+  });
+});
