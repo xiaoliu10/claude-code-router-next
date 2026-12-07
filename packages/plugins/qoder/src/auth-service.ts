@@ -28,8 +28,9 @@ export interface QoderServiceOptions {
   /** Test seam for scheduler jitter. */
   rand?: () => number;
 }
+export interface QoderUsagePool { name: string; used: number; total: number; remaining: number; unit: string; expiresAt?: string; available?: boolean }
 export interface QoderUsageSnapshot { known: boolean; stale: boolean; observedAt?: number;
-  windows: Array<{ name: string; used: number; display: string }>; plan?: string; until?: string; coolingUntil?: number }
+  windows: Array<{ name: string; used: number; display: string }>; pools?: QoderUsagePool[]; plan?: string; until?: string; coolingUntil?: number }
 
 const REFRESH_LEAD_MS = 5 * 60_000; // matches the engine's REFRESH_LEAD: refresh before a request
 const USAGE_CACHE_MS = 60_000;
@@ -412,7 +413,12 @@ export class QoderAuthService {
         // A malformed/missing quota body is not a validated success (grok parity).
         if (!result || result.error || !Array.isArray(result.windows)) throw 0;
         this.noteUpstreamSuccess();
-        this.usage = { known: true, stale: false, observedAt: Date.now(), windows: result.windows, plan: result.plan, until: result.until };
+        this.usage = { known: true, stale: false, observedAt: Date.now(), windows: result.windows,
+          pools: Array.isArray(result.pools)
+            ? result.pools.slice(0, 64).filter(p => p && typeof p.name === "string" && p.name.length <= 200
+              && Number.isFinite(p.used) && Number.isFinite(p.total) && Number.isFinite(p.remaining) && p.total > 0)
+            : undefined,
+          plan: result.plan, until: result.until };
       } catch { return snapshot(); }
       return snapshot();
     })().finally(() => { this.usageJob = undefined; });

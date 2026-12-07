@@ -219,7 +219,8 @@ impl AdminClient {
                 Some(
                     "codex_reauth_required"
                     | "kiro_reauth_required"
-                    | "gemini_oauth_reauth_required",
+                    | "gemini_oauth_reauth_required"
+                    | "qoder_reauth_required",
                 ) => SourceError::Reauth,
                 Some("kiro_account_cooling") => SourceError::Cooling,
                 _ => SourceError::Unavailable,

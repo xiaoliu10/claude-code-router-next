@@ -165,9 +165,29 @@ describe("vendor engine failures and quota", () => {
         { name: "Team", used: 100, display: "30 / 20 units" },
         { name: "Dedicated credits", used: 10, display: "1 / 10 credits" },
       ],
+      pools: [
+        { name: "Credits", used: 25, total: 100, remaining: 75, unit: "credits" },
+        { name: "Add-on credits", used: 10, total: 50, remaining: 40, unit: "credits" },
+        { name: "Team", used: 30, total: 20, remaining: -10, unit: "units" },
+        { name: "Dedicated credits", used: 1, total: 10, remaining: 9, unit: "credits" },
+      ],
     })
     expect(p.parseUsage({ displayMode: "enterprise" })).toEqual({ plan: "Enterprise" })
     expect(p.parseUsage({})).toEqual({ error: "Qoder: missing quota data" })
+  })
+
+  it("carries dedicated package expiry and availability into pools verbatim", () => {
+    const p = make()._internal
+    const r = p.parseUsage({ displayMode: "qoder", qoderUsage: { user_quota: { total: 100, used: 0 },
+      dedicated_resource_packages: [{ total: 10000, used: 0, remaining: 10000, name: "campaign-dedicated", unit: "credits",
+        expiresAt: 1796659139000, available: true }, { total: 500, used: 500, available: false, expiresAt: 0 }] } })
+    expect(r.pools).toEqual([
+      { name: "Credits", used: 0, total: 100, remaining: 100, unit: "credits" },
+      { name: "campaign-dedicated", used: 0, total: 10000, remaining: 10000, unit: "credits",
+        expiresAt: new Date(1796659139000).toISOString(), available: true },
+      { name: "Dedicated credits", used: 500, total: 500, remaining: 0, unit: "credits", available: false },
+    ])
+    expect(r.windows).toHaveLength(3)
   })
 })
 

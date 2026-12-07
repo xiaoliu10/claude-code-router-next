@@ -124,6 +124,32 @@ test("key budget window renders used/limit/remaining and reset without guessing 
   assert.equal(Math.round(Q.computePercent(cny)), 23)
 })
 
+test("dedicated-credit expiry renders as 到期, never as 重置, and survives normalization", () => {
+  const now = new Date(2026, 11, 1, 12, 0, 0).getTime()
+  // Qoder dedicated packages expire; the desktop must not present that as a reset.
+  const pkg = { label: "专属模型积分", unit: "credits", used: 3582, limit: 10000, remaining: 6418, resetAt: null, expiresAt: new Date(2026, 11, 7, 23, 58).toISOString() }
+  const text = Q.describeWindow(pkg, now)
+  assert.ok(text.includes("已用 3,582 / 10,000 credits"))
+  assert.ok(text.includes("剩余 6,418"))
+  assert.ok(text.includes("到期 12月7日 23:58"))
+  assert.ok(text.includes("7 天后"))
+  assert.ok(!text.includes("重置"))
+  // Zero remaining stays visible, still without reset wording.
+  const empty = Q.describeWindow({ ...pkg, used: 10000, remaining: 0 }, now)
+  assert.ok(empty.includes("已用 10,000 / 10,000 credits"))
+  assert.ok(empty.includes("到期"))
+  // A window without expiry renders exactly as before.
+  assert.ok(!Q.describeWindow({ ...pkg, expiresAt: null }, now).includes("到期"))
+  // Normalization keeps the expiry and drops unknown credential-like fields.
+  const s = Q.normalizeSnapshot({
+    providers: [{ name: "q", status: "ready", windows: [{ label: "p", used: 1, limit: 2, remaining: 1, expiresAt: new Date(2027, 0, 1).toISOString(), apiKey: "secret", token: "secret" }] }],
+    updatedAt: 1, online: true, error: null,
+  })
+  const win = JSON.parse(JSON.stringify(s.providers[0].windows[0]))
+  assert.equal(win.expiresAt, new Date(2027, 0, 1).toISOString())
+  assert.ok(!("apiKey" in win) && !("token" in win))
+})
+
 test("normalizeSnapshot whitelists fields: credential-like unknown fields never reach render data", () => {
   const s = Q.normalizeSnapshot({
     providers: [{

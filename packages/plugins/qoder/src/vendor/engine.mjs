@@ -1629,7 +1629,16 @@ function parseUsage(env) {
     if (total == null || total <= 0 || (b.used == null && b.remaining == null)) return
     const used = b.used != null ? b.used : total - b.remaining
     if (used < 0) return
-    out.windows.push({ name: b.name || name, used: Math.min(100, (100 * used) / total), display: `${gfmt(used)} / ${gfmt(total)} ${b.unit || "credits"}` })
+    const label = b.name || name
+    out.windows.push({ name: label, used: Math.min(100, (100 * used) / total), display: `${gfmt(used)} / ${gfmt(total)} ${b.unit || "credits"}` })
+    // pools mirrors windows with absolute amounts for clients that render
+    // balances instead of percentages. A dedicated package carries its own
+    // expiry and availability; the numbers stay verbatim either way.
+    ;(out.pools ??= []).push({
+      name: label, used, total, remaining: total - used, unit: b.unit || "credits",
+      ...(when(b.expiresAt) ? { expiresAt: when(b.expiresAt) } : {}),
+      ...(typeof b.available === "boolean" ? { available: b.available } : {}),
+    })
   }
   add(field("userQuota", "user_quota"), "Credits")
   add(field("addOnQuota", "add_on_quota"), "Add-on credits")
