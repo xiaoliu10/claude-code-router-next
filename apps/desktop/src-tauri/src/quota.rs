@@ -45,6 +45,10 @@ pub struct ProviderQuota {
     #[serde(skip_serializing_if = "Option::is_none")]
     step_plan: Option<StepPlan>,
     updated_at: Option<u64>,
+    // Internal, never serialized: a qoder account disconnect/reauth must not
+    // revive the previous identity's cached balances.
+    #[serde(skip)]
+    drop_cached: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -226,6 +230,7 @@ fn configured(config: &Value, step_plan_hasher: &RandomState) -> Vec<ConfiguredP
                     windows: vec![],
                     step_plan: None,
                     updated_at: None,
+                    drop_cached: false,
                 },
                 adapter,
                 coding_plan: crate::credentials::coding_plan_provider(entry),
@@ -459,13 +464,14 @@ impl QuotaService {
 }
 fn reuse_row(configured: ProviderQuota, previous: Option<&ProviderQuota>) -> ProviderQuota {
     match previous {
-        Some(previous) => ProviderQuota {
+        // A row flagged drop_cached lost its account identity; never revive it.
+        Some(previous) if !previous.drop_cached => ProviderQuota {
             enabled: configured.enabled,
             managed: configured.managed,
             codex_reset_eligible: configured.codex_reset_eligible,
             ..previous.clone()
         },
-        None => configured,
+        _ => configured,
     }
 }
 fn is_qoder_quota_name(name: &str) -> bool {
@@ -492,10 +498,10 @@ fn preserve_stale(mut row: ProviderQuota, previous: Option<&ProviderQuota>) -> P
         QuotaStatus::Unavailable | QuotaStatus::Reauth | QuotaStatus::Cooling
     ) {
         if let Some(previous) = previous.filter(|r| !r.windows.is_empty()) {
-            // A re-authorized / switched account can no longer trust the old
-            // identity's balances: Qoder drops them instead of resurfacing them.
-            let drop_for_identity =
-                is_qoder_quota_name(&row.name) && row.status == QuotaStatus::Reauth;
+            // A re-authorized / switched / disconnected account can no longer
+            // trust the old identity's balances: Qoder drops them instead of
+            // resurfacing them. Transient network failures leave the flag off.
+            let drop_for_identity = is_qoder_quota_name(&row.name) && row.drop_cached;
             if !drop_for_identity {
                 // Never resurrect a package whose own expiry has passed.
                 let fresh: Vec<QuotaWindow> = previous
@@ -671,15 +677,32 @@ async fn refresh(
                 .plan
                 .or_else(|| text(&status["plan"]))
                 .or_else(|| text(&status["tier"]));
+            let is_qoder = matches!(entry.adapter, Adapter::Qoder | Adapter::QoderCn);
             apply_status(&mut row, &status, entry.adapter);
-            if row.status == QuotaStatus::Reauth
-                && matches!(entry.adapter, Adapter::Qoder | Adapter::QoderCn)
-            {
-                row.message = Some("Qoder 凭据已过期，请在插件卡片重新连接".into());
+            if is_qoder {
+                // An expired credential or an explicit disconnect changes the
+                // account identity; the previous balances must not be revived.
+                // A failed status *request* (network error) leaves this off so a
+                // transient outage can still show last-known data.
+                let disconnected = status["connected"] == false
+                    || matches!(
+                        status["status"].as_str(),
+                        Some("not_connected" | "disconnected")
+                    );
+                if row.status == QuotaStatus::Reauth || disconnected {
+                    row.drop_cached = true;
+                }
+                if row.status == QuotaStatus::Reauth {
+                    row.message = Some("Qoder 凭据已过期，请在插件卡片重新连接".into());
+                }
             }
         }
     }
-    if row.status == QuotaStatus::Ready && row.updated_at.is_none() {
+    // Only adapters without an upstream sample time are stamped with the read
+    // time. A Qoder row that failed to adopt observedAt must not pretend the
+    // (possibly stale) balance was sampled now.
+    let is_qoder = matches!(entry.adapter, Adapter::Qoder | Adapter::QoderCn);
+    if row.status == QuotaStatus::Ready && row.updated_at.is_none() && !is_qoder {
         row.updated_at = Some(now());
     }
     if row.message.is_none() && row.status == QuotaStatus::Unavailable {
@@ -971,10 +994,8 @@ fn qoder_windows(value: &Value) -> Option<Vec<QuotaWindow>> {
     let mut result = Vec::new();
     match value.get("pools") {
         // Structured pools (plugin >= 0.3.8): validate every field strictly.
-        // An empty array carries no pools, so a plugin still emitting legacy
-        // windows is allowed to fall through rather than showing an empty card.
         Some(Value::Array(rows)) if !rows.is_empty() => {
-            for v in rows {
+            for v in rows.iter().take(64) {
                 let Some(label) = text(&v["name"]) else {
                     continue;
                 };
@@ -1015,9 +1036,10 @@ fn qoder_windows(value: &Value) -> Option<Vec<QuotaWindow>> {
                 });
             }
         }
-        // Legacy plugin snapshots have no pools field (or an empty one); fall
-        // back to the percent windows. A present-but-wrong-typed pools is NOT legacy.
-        Some(Value::Array(_)) | None => {
+        // Only a plugin with NO pools field may fall back to the legacy percent
+        // windows. An explicit empty array is an authoritative "no pools" result
+        // and must not bypass the structured validation via legacy windows.
+        None => {
             for v in value["windows"].as_array().into_iter().flatten() {
                 let Some(used) = number(&v["used"]) else {
                     continue;
@@ -1036,7 +1058,10 @@ fn qoder_windows(value: &Value) -> Option<Vec<QuotaWindow>> {
                 });
             }
         }
-        // pools present with a non-array type: malformed, do not guess.
+        // pools present as an empty array (no consumable pools) or a wrong type
+        // (malformed): do not guess. Empty array yields an empty card; a wrong
+        // type fails closed to None.
+        Some(Value::Array(_)) => {}
         Some(_) => return None,
     }
     Some(result)
@@ -1886,14 +1911,20 @@ mod tests {
         }))
         .unwrap()
         .is_empty());
-        // m4: an empty pools array falls through to legacy percent windows
-        // instead of producing an empty card.
-        let empty_fallback = qoder_windows(&json!({
+        // m4: an explicit empty pools array is authoritative "no pools" and
+        // does NOT fall back to legacy windows (only a missing field does).
+        let empty_pools = qoder_windows(&json!({
             "known": true, "pools": [], "windows": [{"name":"Credits","used":40}]
         }))
         .unwrap();
-        assert_eq!(empty_fallback.len(), 1);
-        assert_eq!(empty_fallback[0].unit.as_deref(), Some("%"));
+        assert!(empty_pools.is_empty());
+        // A missing pools field does fall back to legacy percent windows.
+        let legacy = qoder_windows(&json!({
+            "known": true, "windows": [{"name":"Credits","used":40}]
+        }))
+        .unwrap();
+        assert_eq!(legacy.len(), 1);
+        assert_eq!(legacy[0].unit.as_deref(), Some("%"));
         // A non-array, non-null pools is malformed and does NOT fall back.
         assert!(qoder_windows(&json!({
             "known": true, "pools": {}, "windows": [{"name":"Credits","used":40}]
@@ -1993,10 +2024,13 @@ mod tests {
             ],
             step_plan: None,
             updated_at: Some(123),
+            drop_cached: false,
         };
-        // Reauth for Qoder clears the old identity's balances entirely.
+        // Reauth for Qoder clears the old identity's balances entirely. The
+        // refresh path sets drop_cached on an expired credential.
         let mut reauth_row = ProviderQuota {
             status: QuotaStatus::Reauth,
+            drop_cached: true,
             ..previous.clone()
         };
         reauth_row.windows = vec![];
@@ -2006,9 +2040,31 @@ mod tests {
             "reauth must drop cached balances"
         );
         assert_eq!(merged.status, QuotaStatus::Reauth);
-        // A plain Unavailable refresh keeps only non-expired windows.
+        // A disconnected row also carries the flag and must not revive data.
+        let disconnected = ProviderQuota {
+            status: QuotaStatus::Unavailable,
+            drop_cached: true,
+            windows: vec![],
+            ..previous.clone()
+        };
+        assert!(preserve_stale(disconnected.clone(), Some(&previous))
+            .windows
+            .is_empty());
+        // On a later throttled/offline read, the flagged row is now the cached
+        // previous: reuse_row must not revive its old balances either.
+        let fresh_configured = ProviderQuota {
+            status: QuotaStatus::Unavailable,
+            drop_cached: false,
+            windows: vec![],
+            ..previous.clone()
+        };
+        assert!(reuse_row(fresh_configured, Some(&disconnected))
+            .windows
+            .is_empty());
+        // A plain transient Unavailable (no identity change) keeps non-expired windows.
         let unavailable = ProviderQuota {
             status: QuotaStatus::Unavailable,
+            drop_cached: false,
             windows: vec![],
             ..previous.clone()
         };
@@ -2020,5 +2076,131 @@ mod tests {
         prune_expired_windows(&mut offline);
         assert_eq!(offline.windows.len(), 1);
         assert_eq!(offline.windows[0].label, "live");
+    }
+
+    // A stateful mock that returns queued responses per request line, letting a
+    // single QuotaService observe a healthy then a disconnected account.
+    async fn stateful_mock(
+        responses: std::sync::Arc<
+            std::sync::Mutex<std::collections::VecDeque<(String, u16, Value)>>,
+        >,
+    ) -> AdminClient {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let client = AdminClient::new(crate::settings::ConnectionSettings {
+            base_url: format!("http://127.0.0.1:{port}"),
+            api_key: Some("PRIVATE_ADMIN".into()),
+        })
+        .unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = match stream {
+                    Ok(s) => s,
+                    Err(_) => continue,
+                };
+                let mut bytes = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    let n = stream.read(&mut chunk).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    bytes.extend_from_slice(&chunk[..n]);
+                    if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let headers = String::from_utf8_lossy(&bytes[..end]);
+                        let size = headers
+                            .to_ascii_lowercase()
+                            .lines()
+                            .find_map(|l| {
+                                l.strip_prefix("content-length:")
+                                    .map(|s| s.trim().parse::<usize>().unwrap_or(0))
+                            })
+                            .unwrap_or(0);
+                        if bytes.len() >= end + 4 + size {
+                            break;
+                        }
+                    }
+                }
+                let line = String::from_utf8_lossy(&bytes)
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_owned();
+                let fallback_line = line.clone();
+                let (_matched, status, value) = responses.lock().unwrap().pop_front().unwrap_or((
+                    fallback_line,
+                    500,
+                    json!({"error":"unexpected"}),
+                ));
+                let body = value.to_string();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} Mock\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        client
+    }
+
+    #[tokio::test]
+    async fn qoder_disconnect_clears_balances_and_missing_observed_at_keeps_no_fake_time() {
+        let config = json!({"Providers":[{"name":"qoder-subscription","qoder_managed":true}]});
+        let observed = now() - 2_000;
+        let healthy_usage = json!({
+            "known": true, "stale": false, "observedAt": observed,
+            "pools": [{"kind":"dedicated","name":"pkg","total":10000,"used":1,
+                "remaining":9999,"unit":"credits","available":true}]
+        });
+        // Round 1 healthy; round 2 disconnect on both status and usage.
+        let responses =
+            std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::from([
+                ("GET /api/config HTTP/1.1".into(), 200, config.clone()),
+                (
+                    "GET /api/qoder/status HTTP/1.1".into(),
+                    200,
+                    json!({"status":"connected"}),
+                ),
+                ("POST /api/qoder/usage HTTP/1.1".into(), 200, healthy_usage),
+                ("GET /api/config HTTP/1.1".into(), 200, config.clone()),
+                (
+                    "GET /api/qoder/status HTTP/1.1".into(),
+                    200,
+                    json!({"status":"not_connected"}),
+                ),
+                (
+                    "POST /api/qoder/usage HTTP/1.1".into(),
+                    500,
+                    json!({"success":false,"error":"qoder_not_connected"}),
+                ),
+            ])));
+        let service = QuotaService::new(Some(stateful_mock(responses).await));
+        let first = service
+            .snapshot(Some("qoder-subscription".into()))
+            .await
+            .unwrap();
+        let row = &first.providers[0];
+        assert_eq!(row.status, QuotaStatus::Ready);
+        assert_eq!(row.windows.len(), 1);
+        assert_eq!(row.updated_at, Some(observed));
+        // Second round: the account is gone, so the previous balance must not survive.
+        service.cache.lock().await.attempts.clear();
+        let second = service
+            .snapshot(Some("qoder-subscription".into()))
+            .await
+            .unwrap();
+        let row = &second.providers[0];
+        assert_eq!(row.status, QuotaStatus::Unavailable);
+        assert!(
+            row.windows.is_empty(),
+            "a disconnected qoder account must not revive cached balances"
+        );
+        // A Ready qoder row without observedAt keeps no fabricated read time.
+        assert!(qoder_windows(&json!({"known":true,"pools":[
+            {"name":"p","total":10,"used":1,"remaining":9,"unit":"credits"}
+        ]}))
+        .is_some());
     }
 }

@@ -188,14 +188,49 @@ describe("vendor engine failures and quota", () => {
     expect(bad.pools[0].remaining).toBe(80)
   })
 
-  it("isolates an unparseable expiry without dropping the whole payload", () => {
+  it("isolates an unparseable expiry to that pool without aborting the whole payload", () => {
     const p = make()._internal
-    // A huge numeric timestamp used to throw RangeError and abort all pools.
+    // A malformed expiry used to throw RangeError and abort every pool. Now
+    // when() never throws, but a genuinely unparseable expiry fails closed:
+    // the bad pool is dropped while an unaffected valid sibling still renders.
     const r = p.parseUsage({ displayMode: "qoder", qoderUsage: { dedicated_resource_packages: [
-      { total: 10000, used: 0, remaining: 10000, unit: "credits", expiresAt: 1e17 },
-      { total: 10, used: 1, unit: "credits", expiresAt: "not-a-date" }] } })
+      { total: 10000, used: 0, remaining: 10000, unit: "credits", expiresAt: NOW + 86_400_000 },
+      { total: 10, used: 1, remaining: 9, unit: "credits", expiresAt: "not-a-date" }] } })
+    expect(r.pools).toHaveLength(1)
+    expect(r.pools[0].total).toBe(10000)
+    expect(r.pools[0].expiresAt).toBe(new Date(NOW + 86_400_000).toISOString())
+    // An out-of-range numeric timestamp is malformed and also dropped.
+    const huge = p.parseUsage({ displayMode: "qoder", qoderUsage: { dedicated_resource_packages: [
+      { total: 5, used: 0, remaining: 5, unit: "credits", expiresAt: 1e17 }] } })
+    expect(huge.pools ?? []).toHaveLength(0)
+    // A numeric <= 0 is the conventional no-expiry sentinel, not malformed.
+    const sentinel = p.parseUsage({ displayMode: "qoder", qoderUsage: { dedicated_resource_packages: [
+      { total: 5, used: 0, remaining: 5, unit: "credits", expiresAt: 0 }] } })
+    expect(sentinel.pools).toEqual([
+      { kind: "dedicated", name: "Dedicated credits", used: 0, total: 5, remaining: 5, unit: "credits" },
+    ])
+  })
+
+  it("keeps two same-named dedicated pools separate and retains a zero balance", () => {
+    const p = make()._internal
+    const r = p.parseUsage({ displayMode: "qoder", qoderUsage: { dedicated_resource_packages: [
+      { total: 10000, used: 3582, remaining: 6418, name: "Dedicated credits", unit: "credits", expiresAt: 1796659139000, available: true },
+      { total: 10000, used: 10000, remaining: 0, name: "Dedicated credits", unit: "credits", expiresAt: 1796831939000, available: true }] } })
     expect(r.pools).toHaveLength(2)
-    expect(r.pools.every(pool => pool.expiresAt === undefined)).toBe(true)
+    expect(r.pools[0].remaining).toBe(6418)
+    expect(r.pools[1].remaining).toBe(0)
+    expect(r.pools.map(pool => pool.name)).toEqual(["Dedicated credits", "Dedicated credits"])
+  })
+
+  it("drops a pool whose availability flag is not a boolean", () => {
+    const p = make()._internal
+    const r = p.parseUsage({ displayMode: "qoder", qoderUsage: { dedicated_resource_packages: [
+      { total: 100, used: 0, remaining: 100, unit: "credits", available: "false" }] } })
+    expect(r.pools ?? []).toHaveLength(0)
+    // A genuine boolean still passes through verbatim.
+    const ok = p.parseUsage({ displayMode: "qoder", qoderUsage: { dedicated_resource_packages: [
+      { total: 100, used: 0, remaining: 100, unit: "credits", available: false }] } })
+    expect(ok.pools[0].available).toBe(false)
   })
 
   it("carries dedicated package expiry and availability into pools verbatim", () => {

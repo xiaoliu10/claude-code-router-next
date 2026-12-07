@@ -1637,6 +1637,16 @@ function parseUsage(env) {
     const remRaw = finite(b.remaining) ? b.remaining : null
     const used = usedRaw != null ? Math.max(0, usedRaw) : total - (remRaw ?? total)
     if (!Number.isFinite(used) || used < 0) return
+    // Fail closed per package on malformed metadata: a present expiry that is
+    // genuinely unparseable, or a non-boolean availability flag, drops just
+    // this pool instead of silently rendering the balance as never-expiring.
+    // Numeric <= 0 stays a conventional "no expiry" sentinel (when() maps it
+    // to undefined), matching the historical contract rather than epoch-1970.
+    if (b.expiresAt !== undefined && b.expiresAt !== null) {
+      const noExpirySentinel = typeof b.expiresAt === "number" && b.expiresAt <= 0;
+      if (!noExpirySentinel && when(b.expiresAt) === undefined) return;
+    }
+    if (b.available !== undefined && typeof b.available !== "boolean") return
     // Trust the upstream balance when it is a valid number in range; only
     // derive when the field is missing or malformed, so a contradictory
     // payload never silently rewrites an authoritative balance.
