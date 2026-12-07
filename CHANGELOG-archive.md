@@ -8,6 +8,7 @@ This document archives the older release summaries that fall outside the "latest
 
 | 版本 | 发布内容 |
 | --- | --- |
+| **v2.3.2442** | CCR Desktop 0.1.6 支持搜索路由目标和回退模型、按名称查找转换器，以及按客户端、供应商和模型组合筛选用量。每日用量柱状图随窗口宽度换行。切换窗口时保留正在编辑的供应商配置。 |
 | **v2.3.2441** | CCR Desktop 0.1.5 和 Codex 插件 1.0.17 支持在 Codex 订阅卡片确认重置用量。桌面用量面板恢复历史汇总与每日图表，调用记录支持浮动横向滚动条。网页用量页支持每日与按模型切换、自然日筛选，以及最多 50 项的模型排行。 |
 | **v2.3.2440** | Windows x64 桌面客户端 0.1.4 提供从 0.1.3 升级的签名更新。在设置里检查更新后，点击「立即更新」即可安装。 |
 | **v2.3.2439** | Windows x64 版 CCR Desktop 0.1.3 新增签名更新。首次需要手动安装，之后控制中心可检查新版，并提示下载安装。 |
@@ -89,6 +90,7 @@ This document archives the older release summaries that fall outside the "latest
 
 | Version | Release Details |
 | --- | --- |
+| **v2.3.2442** | CCR Desktop 0.1.6 adds searchable provider/model choices for routes and fallbacks, searchable transformer names, and usage filters for client, provider and model. Daily usage bars fit the window width. Switching windows preserves the current provider draft. |
 | **v2.3.2441** | CCR Desktop 0.1.5 and the Codex 1.0.17 plugin add a confirmed usage reset on the Codex subscription card. The desktop usage panel recovers historical totals and daily charts and keeps the horizontal scroll control visible for call records. Web usage charts support daily and model views, calendar-day filters, and model rankings of up to 50 entries. |
 | **v2.3.2440** | Windows x64 Desktop 0.1.4 is available as a signed update to 0.1.3. Open Settings to check for the update, then choose Update now. |
 | **v2.3.2439** | CCR Desktop 0.1.3 for Windows x64 adds signed updates. Install this first version manually. The control center can then check for a later version and offer to download and install it. |
