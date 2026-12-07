@@ -35,13 +35,17 @@
   function toStr(v) { return typeof v === 'string' && v ? v : null; }
   function errorMessage(err) {
     var message = typeof err === 'string' ? err : err && typeof err.message === 'string' ? err.message : '';
-    if (/修改|过期|stale|revision/i.test(message)) return STALE_MSG;
     // Routing-target diagnostics from the control service are fixed-shape,
-    // secret-free and already specific (which choice, why unavailable); pass
-    // them through instead of hiding the actionable detail behind a generic
-    // banner. Other failures keep the safe generic wording.
-    if (/^Routing choice \".*\" is no longer available/.test(message)) return message;
+    // secret-free and already specific (which choice, why unavailable). The
+    // anchored prefix is checked BEFORE the stale scan: the diagnostic echoes
+    // the user's target, so a provider/model name containing "stale" or
+    // "revision" must not be mislabeled as a concurrency-stale error.
+    if (isRoutingDiagnostic(message)) return message;
+    if (/修改|过期|stale|revision/i.test(message)) return STALE_MSG;
     return '操作失败，请检查服务状态后重试；未保存的修改已保留。';
+  }
+  function isRoutingDiagnostic(message) {
+    return /^Routing choice \".*\" is no longer available/.test(message);
   }
   function clone(v) { return v == null ? v : JSON.parse(JSON.stringify(v)); }
   function boundText(v) { var s = String(v == null ? '' : v); return s.length > 80 ? s.slice(0, 80) + '…' : s; }
@@ -359,7 +363,9 @@
     function clearError(id) { if (actionError && actionError.id === id) actionError = null; }
     function isStaleError(err) {
       var raw = typeof err === 'string' ? err : err && typeof err.message === 'string' ? err.message : '';
-      return /修改|过期|stale|revision/i.test(raw);
+      // A routing-target diagnostic is never a concurrency-stale error even
+      // when the echoed target name contains a stale keyword.
+      return !isRoutingDiagnostic(raw) && /修改|过期|stale|revision/i.test(raw);
     }
 
     // Refresh never rebases dirty drafts onto a newer revision. Only an

@@ -26,7 +26,14 @@ pub(crate) struct TargetCatalog {
 const DETAIL_PART_MAX: usize = 80;
 
 fn bounded(value: &str) -> String {
-    let trimmed = value.trim();
+    // Diagnostics must stay single-line so the UI's anchored whitelist keeps
+    // matching: collapse control characters (newlines, tabs, BEL, …) to spaces
+    // before the length bound.
+    let cleaned: String = value
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let trimmed = cleaned.trim();
     if trimmed.chars().count() > DETAIL_PART_MAX {
         let head: String = trimmed.chars().take(DETAIL_PART_MAX).collect();
         format!("{head}…")
@@ -93,9 +100,19 @@ impl TargetCatalog {
         };
         let provider = provider.trim();
         let model = model.trim();
-        let Some(entry) = self.raw.iter().find(|(name, _, _)| name == provider) else {
+        let matches: Vec<&(String, Vec<String>, bool)> =
+            self.raw.iter().filter(|(name, _, _)| name == provider).collect();
+        if matches.is_empty() {
             return format!("{head}: provider \"{}\" is not configured.", bounded(provider));
-        };
+        }
+        // Prefer the entry providers() actually selected: the first enabled
+        // entry with non-empty models. A disabled duplicate shadowed by an
+        // enabled one must not be reported as "disabled — enable it".
+        let entry = matches
+            .iter()
+            .copied()
+            .find(|(_, models, enabled)| *enabled && !models.is_empty())
+            .unwrap_or(matches[0]);
         if !entry.2 {
             return format!(
                 "{head}: provider \"{}\" is disabled. Enable it or pick another target.",

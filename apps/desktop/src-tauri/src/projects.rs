@@ -1563,6 +1563,54 @@ mod tests {
         assert!(disabled.len() < 240);
     }
 
+    #[test]
+    fn target_catalog_covers_format_active_entry_truncation_and_control_chars() {
+        // Invalid format (no comma) is its own branch.
+        let catalog = TargetCatalog::from_config(&config());
+        let malformed = catalog.unavailable_error("alphabetic");
+        assert!(malformed.contains("invalid provider,model format"), "{malformed}");
+        // A disabled duplicate shadowed by an enabled entry must NOT advise
+        // "enable it": the active entry simply does not list the model.
+        let dup = json!({
+            "Providers": [
+                {"name": "alpha", "models": ["one"], "enabled": false},
+                {"name": "alpha", "models": ["two"]}
+            ]
+        });
+        let dup_catalog = TargetCatalog::from_config(&dup);
+        assert!(dup_catalog.contains("alpha,two"));
+        let shadowed = dup_catalog.unavailable_error("alpha,one");
+        assert!(!shadowed.contains("is disabled"), "{shadowed}");
+        assert!(shadowed.contains("does not list model \"one\""), "{shadowed}");
+        // ccr_managed entries are excluded from the selectable set; the reason
+        // falls to the active-entry branch rather than a false "disabled".
+        let managed = json!({
+            "Providers": [
+                {"name": "ccr", "models": ["opus"], "ccr_managed": true}
+            ]
+        });
+        let managed_catalog = TargetCatalog::from_config(&managed);
+        assert!(!managed_catalog.contains("ccr,opus"));
+        let managed_reason = managed_catalog.unavailable_error("ccr,opus");
+        assert!(
+            managed_reason.contains("not exposed by the active provider entry"),
+            "{managed_reason}"
+        );
+        // Long names are truncated per part and control chars are collapsed so
+        // the diagnostic stays single-line for the UI whitelist.
+        let long_model = "m".repeat(300);
+        let long_cfg = json!({"Providers": [{"name": "alpha", "models": ["one"]}]});
+        let long_catalog = TargetCatalog::from_config(&long_cfg);
+        let truncated = long_catalog.unavailable_error(&format!("alpha,{long_model}"));
+        assert!(!truncated.contains(&long_model), "must truncate");
+        assert!(truncated.contains('…'), "{truncated}");
+        let control_cfg = json!({"Providers": [{"name": "alpha", "models": ["one"]}]});
+        let control_catalog = TargetCatalog::from_config(&control_cfg);
+        let sanitized = control_catalog.unavailable_error("alpha,one\ntwo\u{7}");
+        assert!(!sanitized.contains('\n'), "{sanitized}");
+        assert!(!sanitized.contains('\u{7}'), "{sanitized}");
+    }
+
     #[tokio::test]
     async fn save_readback_mismatch_is_a_safe_error() {
         let cfg = config();
