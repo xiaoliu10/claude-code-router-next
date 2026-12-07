@@ -24,6 +24,10 @@ pub struct QuotaWindow {
     remaining: Option<f64>,
     unit: Option<String>,
     reset_at: Option<String>,
+    // When the balance itself expires (e.g. a dedicated credit package);
+    // unlike reset_at this is NOT a replenishment.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expires_at: Option<String>,
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,6 +45,10 @@ pub struct ProviderQuota {
     #[serde(skip_serializing_if = "Option::is_none")]
     step_plan: Option<StepPlan>,
     updated_at: Option<u64>,
+    // Internal, never serialized: a qoder account disconnect/reauth must not
+    // revive the previous identity's cached balances.
+    #[serde(skip)]
+    drop_cached: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -72,6 +80,8 @@ enum Adapter {
     Gemini,
     Workbuddy,
     WorkbuddyAi,
+    Qoder,
+    QoderCn,
 }
 #[derive(Clone)]
 struct ConfiguredProvider {
@@ -194,6 +204,16 @@ fn configured(config: &Value, step_plan_hasher: &RandomState) -> Vec<ConfiguredP
                 {
                     Adapter::WorkbuddyAi
                 }
+                "qoder-subscription"
+                    if flag("qoder_managed", "qoderManaged") || key == "ccr-managed-qoder" =>
+                {
+                    Adapter::Qoder
+                }
+                "qoder-cn-subscription"
+                    if flag("qoder_managed", "qoderManaged") || key == "ccr-managed-qoder-cn" =>
+                {
+                    Adapter::QoderCn
+                }
                 _ => Adapter::Aggregate,
             };
             Some(ConfiguredProvider {
@@ -210,6 +230,7 @@ fn configured(config: &Value, step_plan_hasher: &RandomState) -> Vec<ConfiguredP
                     windows: vec![],
                     step_plan: None,
                     updated_at: None,
+                    drop_cached: matches!(adapter, Adapter::Qoder | Adapter::QoderCn),
                 },
                 adapter,
                 coding_plan: crate::credentials::coding_plan_provider(entry),
@@ -307,12 +328,28 @@ impl QuotaService {
                 if row.step_plan.is_some() {
                     *row = project_step_plan(row.clone(), &Value::Null);
                 }
+                if row.drop_cached {
+                    row.windows.clear();
+                    row.plan = None;
+                    row.updated_at = None;
+                    row.status = QuotaStatus::Unavailable;
+                }
+                prune_expired_windows(row);
             }
             return Ok(cache.snapshot.clone());
         };
         let rows = configured(&config, &self.step_plan_hasher);
         drop(config);
         cache.invalidate_step_plans(&rows, stamp);
+        cache.snapshot.providers.retain_mut(|row| {
+            let Some(current) = rows.iter().find(|r| r.row.name == row.name) else {
+                return false;
+            };
+            if row.drop_cached || current.row.drop_cached {
+                *row = current.row.clone();
+            }
+            true
+        });
         // Even a throttled result must reflect any freshly observed loss of eligibility.
         for row in &mut cache.snapshot.providers {
             if row.codex_reset_eligible {
@@ -335,13 +372,19 @@ impl QuotaService {
             cache.attempts.remove(&provider);
             return Err("Provider is no longer configured".into());
         }
-        if cache.throttled(&provider, stamp) {
+        let queries_qoder = rows.iter().any(|r| r.row.drop_cached);
+        if cache.throttled(&provider, stamp) && !queries_qoder {
+            for row in &mut cache.snapshot.providers {
+                prune_expired_windows(row);
+            }
             return Ok(cache.snapshot.clone());
         }
         let client = self.client.as_ref().expect("config requires client");
         let chosen: Vec<_> = rows
             .iter()
-            .filter(|r| provider.as_ref().is_none_or(|name| &r.row.name == name))
+            .filter(|r| {
+                r.row.drop_cached || provider.as_ref().is_none_or(|name| &r.row.name == name)
+            })
             .cloned()
             .collect();
         let aggregate = if chosen.iter().any(|r| r.adapter == Adapter::Aggregate) {
@@ -354,7 +397,9 @@ impl QuotaService {
             None
         };
         let mut refreshed = Vec::new();
-        // At most four adapters concurrently; each adapter uses at most two 5s requests.
+        // At most four adapters concurrently. Qoder checks status before and after usage.
+        // Revalidate both Qoder sites even on a per-card read: neither can safely
+        // reuse a provider-name-only desktop cache, and refreshing one must not blank the other.
         for batch in chosen.chunks(4) {
             let mut tasks = JoinSet::new();
             for entry in batch {
@@ -424,6 +469,10 @@ impl QuotaService {
             }
         }
         cache.step_plan_identities = step_plan_identities;
+        let mut providers = providers;
+        for row in &mut providers {
+            prune_expired_windows(row);
+        }
         cache.snapshot = QuotaSnapshot {
             providers,
             updated_at: stamp,
@@ -434,17 +483,38 @@ impl QuotaService {
     }
 }
 fn reuse_row(configured: ProviderQuota, previous: Option<&ProviderQuota>) -> ProviderQuota {
+    if configured.drop_cached || previous.is_some_and(|r| r.drop_cached) {
+        return configured;
+    }
     match previous {
-        Some(previous) => ProviderQuota {
+        // A row flagged drop_cached lost its account identity; never revive it.
+        Some(previous) if !previous.drop_cached => ProviderQuota {
             enabled: configured.enabled,
             managed: configured.managed,
             codex_reset_eligible: configured.codex_reset_eligible,
             ..previous.clone()
         },
-        None => configured,
+        _ => configured,
     }
 }
+fn is_qoder_quota_name(name: &str) -> bool {
+    matches!(name, "qoder-subscription" | "qoder-cn-subscription")
+}
+
+// A package whose own expiry has passed must never remain displayed as a
+// consumable balance, including across offline reads and throttled snapshots.
+fn prune_expired_windows(row: &mut ProviderQuota) {
+    row.windows.retain(|w| {
+        w.expires_at
+            .as_deref()
+            .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok())
+            .is_none_or(|date| date.unix_timestamp_nanos() > now() as i128 * 1_000_000)
+    });
+}
 fn preserve_stale(mut row: ProviderQuota, previous: Option<&ProviderQuota>) -> ProviderQuota {
+    if row.drop_cached || previous.is_some_and(|r| r.drop_cached) {
+        return row;
+    }
     // The gateway owns Step Plan staleness and credential invalidation. Never merge account samples.
     if row.step_plan.is_some() || previous.is_some_and(|old| old.step_plan.is_some()) {
         return row;
@@ -454,12 +524,34 @@ fn preserve_stale(mut row: ProviderQuota, previous: Option<&ProviderQuota>) -> P
         QuotaStatus::Unavailable | QuotaStatus::Reauth | QuotaStatus::Cooling
     ) {
         if let Some(previous) = previous.filter(|r| !r.windows.is_empty()) {
-            row.windows = previous.windows.clone();
-            row.updated_at = previous.updated_at;
-            if row.plan.is_none() {
-                row.plan = previous.plan.clone();
+            // A re-authorized / switched / disconnected account can no longer
+            // trust the old identity's balances: Qoder drops them instead of
+            // resurfacing them. Transient network failures leave the flag off.
+            let drop_for_identity = is_qoder_quota_name(&row.name) && row.drop_cached;
+            if !drop_for_identity {
+                // Never resurrect a package whose own expiry has passed.
+                let fresh: Vec<QuotaWindow> = previous
+                    .windows
+                    .iter()
+                    .filter(|w| {
+                        w.expires_at
+                            .as_deref()
+                            .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok())
+                            .is_none_or(|date| {
+                                date.unix_timestamp_nanos() > now() as i128 * 1_000_000
+                            })
+                    })
+                    .cloned()
+                    .collect();
+                if !fresh.is_empty() {
+                    row.windows = fresh;
+                    row.updated_at = previous.updated_at;
+                    if row.plan.is_none() {
+                        row.plan = previous.plan.clone();
+                    }
+                    row.message = Some("刷新失败，显示上次已知数据（可能过期）".into());
+                }
             }
-            row.message = Some("刷新失败，显示上次已知数据（可能过期）".into());
         }
     }
     row
@@ -486,6 +578,9 @@ async fn refresh(
     entry: ConfiguredProvider,
     aggregate: Option<&Result<Value, SourceError>>,
 ) -> ProviderQuota {
+    if matches!(entry.adapter, Adapter::Qoder | Adapter::QoderCn) {
+        return refresh_qoder(client, entry).await;
+    }
     let mut row = entry.row.clone();
     if entry.adapter == Adapter::Aggregate {
         match aggregate {
@@ -553,6 +648,18 @@ async fn refresh(
                 Method::POST,
                 Some(json!({"site":"workbuddy-ai"})),
             ),
+            Adapter::Qoder => (
+                "/api/qoder/status",
+                "/api/qoder/usage",
+                Method::POST,
+                Some(json!({})),
+            ),
+            Adapter::QoderCn => (
+                "/api/qoder/cn/status",
+                "/api/qoder/cn/usage",
+                Method::POST,
+                Some(json!({})),
+            ),
             Adapter::Aggregate => unreachable!(),
         };
         let (status, usage) = tokio::join!(
@@ -583,10 +690,10 @@ async fn refresh(
                 .plan
                 .or_else(|| text(&status["plan"]))
                 .or_else(|| text(&status["tier"]));
-            apply_status(&mut row, &status);
+            apply_status(&mut row, &status, entry.adapter);
         }
     }
-    if row.status == QuotaStatus::Ready {
+    if row.status == QuotaStatus::Ready && row.updated_at.is_none() {
         row.updated_at = Some(now());
     }
     if row.message.is_none() && row.status == QuotaStatus::Unavailable {
@@ -603,16 +710,21 @@ fn fail(row: &mut ProviderQuota, error: SourceError) {
     row.status = status;
     row.message = Some(message.into());
 }
-fn apply_status(row: &mut ProviderQuota, status: &Value) {
+fn apply_status(row: &mut ProviderQuota, status: &Value, adapter: Adapter) {
     let code = status["lastErrorCode"]
         .as_str()
         .or_else(|| status["lastError"]["code"].as_str())
         .unwrap_or("");
     let accounts = status["accounts"].as_array();
+    // The top-level `expired` boolean is qoder/cursor taxonomy; only the
+    // qoder adapters honor it so a future plugin can't inherit the mapping.
+    let expired_bool =
+        matches!(adapter, Adapter::Qoder | Adapter::QoderCn) && status["expired"] == true;
     if matches!(
         code,
-        "codex_reauth_required" | "gemini_oauth_reauth_required"
+        "codex_reauth_required" | "gemini_oauth_reauth_required" | "qoder_reauth_required"
     ) || status["status"] == "expired"
+        || expired_bool
         || accounts.is_some_and(|a| !a.is_empty() && a.iter().all(|a| a["needReauth"] == true))
     {
         fail(row, SourceError::Reauth);
@@ -649,6 +761,7 @@ fn measured(
         remaining: used.map(|u| (limit - u).max(0.0)),
         unit,
         reset_at,
+        expires_at: None,
     }
 }
 pub(crate) fn step_plan_tray_lines(value: &Value) -> Vec<String> {
@@ -688,6 +801,7 @@ fn project_aggregate_windows(
                     limit: None,
                     unit: None,
                     reset_at: None,
+                    expires_at: None,
                 });
             }
             let limit = limit?;
@@ -741,7 +855,13 @@ fn project_key_budget(value: &Value) -> Option<QuotaWindow> {
     let unit = budget["currency"]
         .as_str()
         .filter(|s| s.len() == 3 && s.bytes().all(|c| c.is_ascii_uppercase()))
-        .map(|code| if code == "CNY" { "元".to_owned() } else { code.to_owned() });
+        .map(|code| {
+            if code == "CNY" {
+                "元".to_owned()
+            } else {
+                code.to_owned()
+            }
+        });
     let duration = budget["duration"]
         .as_str()
         .map(str::trim)
@@ -848,9 +968,182 @@ fn adapter_windows(adapter: Adapter, value: &Value) -> Vec<QuotaWindow> {
                 })
                 .unwrap_or_default()
         }
+        Adapter::Qoder | Adapter::QoderCn => {
+            // Qoder has its own strict contract; the generic projection
+            // cannot validate the snapshot envelope.
+            qoder_windows(value).unwrap_or_default()
+        }
         Adapter::Aggregate => vec![],
     }
 }
+fn qoder_windows(value: &Value) -> Option<Vec<QuotaWindow>> {
+    if value["known"] != true || !value["stale"].is_boolean() {
+        return None;
+    }
+    let observed = value["observedAt"].as_u64()?;
+    if observed == 0 || observed > now().saturating_add(60_000) {
+        return None;
+    }
+    let mut windows = Vec::new();
+    match value.get("pools") {
+        Some(Value::Array(pools)) if pools.len() <= 64 => {
+            for pool in pools {
+                if !pool.is_object() {
+                    continue;
+                }
+                let Some(label) = text(&pool["name"]) else {
+                    continue;
+                };
+                let Some(kind) = pool["kind"].as_str() else {
+                    continue;
+                };
+                if !matches!(kind, "subscription" | "addon" | "shared" | "dedicated") {
+                    continue;
+                }
+                let Some(unit) = text(&pool["unit"]).filter(|s| s.len() <= 32) else {
+                    continue;
+                };
+                if !matches!(pool.get("available"), None | Some(Value::Bool(true))) {
+                    continue;
+                }
+                let expires_at = match pool.get("expiresAt") {
+                    None => None,
+                    Some(raw) => {
+                        let Some(date) = reset(raw) else { continue };
+                        if !live(raw) {
+                            continue;
+                        }
+                        Some(date)
+                    }
+                };
+                let (Some(total), Some(used), Some(remaining)) = (
+                    number(&pool["total"]),
+                    number(&pool["used"]),
+                    number(&pool["remaining"]),
+                ) else {
+                    continue;
+                };
+                // Upstream can report overuse; the balance itself must remain bounded.
+                if total <= 0.0 || remaining > total {
+                    continue;
+                }
+                windows.push(QuotaWindow {
+                    label,
+                    used: Some(used),
+                    limit: Some(total),
+                    remaining: Some(remaining),
+                    unit: Some(unit),
+                    reset_at: None,
+                    expires_at,
+                });
+            }
+        }
+        None => {
+            // Legacy percentages are supported only with a validated snapshot envelope.
+            let rows = value["windows"].as_array()?;
+            if rows.len() > 64 {
+                return None;
+            }
+            for row in rows {
+                let Some(used) = number(&row["used"]).filter(|n| *n <= 100.0) else {
+                    continue;
+                };
+                let Some(label) = text(&row["name"]) else {
+                    continue;
+                };
+                windows.push(measured(label, Some(used), 100.0, Some("%".into()), None));
+            }
+        }
+        _ => return None,
+    }
+    Some(windows)
+}
+
+fn qoder_connection(value: &Value) -> Option<&str> {
+    if value["status"] != "connected"
+        || value["expired"] == true
+        || value.get("expired").is_some_and(|v| !v.is_boolean())
+    {
+        return None;
+    }
+    value["connectionId"]
+        .as_str()
+        .filter(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+async fn refresh_qoder(client: &AdminClient, entry: ConfiguredProvider) -> ProviderQuota {
+    let mut row = entry.row;
+    // The plugin owns same-connection caching. Never merge a desktop sample by provider name.
+    row.drop_cached = true;
+    if !row.enabled {
+        return row;
+    }
+    let (status_path, usage_path) = if entry.adapter == Adapter::Qoder {
+        ("/api/qoder/status", "/api/qoder/usage")
+    } else {
+        ("/api/qoder/cn/status", "/api/qoder/cn/usage")
+    };
+    let before = match client.quota_json(Method::GET, status_path, None).await {
+        Ok(value) => value,
+        Err(error) => {
+            fail(&mut row, error);
+            return row;
+        }
+    };
+    let Some(identity) = qoder_connection(&before) else {
+        apply_status(&mut row, &before, entry.adapter);
+        row.message = Some("Qoder 未连接、需重新授权或插件版本不支持安全额度查询".into());
+        return row;
+    };
+    let usage = match client
+        .quota_json(Method::POST, usage_path, Some(&json!({})))
+        .await
+    {
+        Ok(value) => value,
+        Err(error) => {
+            fail(&mut row, error);
+            return row;
+        }
+    };
+    let after = match client.quota_json(Method::GET, status_path, None).await {
+        Ok(value) => value,
+        Err(error) => {
+            fail(&mut row, error);
+            return row;
+        }
+    };
+    if qoder_connection(&after) != Some(identity)
+        || usage["connectionId"].as_str() != Some(identity)
+    {
+        apply_status(&mut row, &after, entry.adapter);
+        row.message = Some("Qoder 连接已变化，请刷新额度".into());
+        return row;
+    }
+    let Some(windows) = qoder_windows(&usage) else {
+        row.message = Some("Qoder 未提供可验证的额度快照".into());
+        return row;
+    };
+    row.windows = windows;
+    row.updated_at = usage["observedAt"].as_u64();
+    row.plan = text(&usage["plan"]);
+    let stale = usage["stale"] == true
+        || row
+            .updated_at
+            .is_some_and(|at| now().saturating_sub(at) >= 60_000);
+    row.status = if row.windows.is_empty() || stale {
+        QuotaStatus::Unavailable
+    } else {
+        QuotaStatus::Ready
+    };
+    if stale {
+        row.message = Some("插件报告为缓存数据，可能不是最新用量".into());
+    } else if row.windows.is_empty() {
+        row.message = Some("Qoder 当前无可用额度池".into());
+    }
+    apply_status(&mut row, &after, entry.adapter);
+    row
+}
+
 fn gemini_window(label: String, value: &Value) -> Option<QuotaWindow> {
     let remaining = number(&value["remaining"]).filter(|n| *n <= 1.0)?;
     if !live(&value["resetAt"]) {
@@ -863,6 +1156,7 @@ fn gemini_window(label: String, value: &Value) -> Option<QuotaWindow> {
         remaining: Some(remaining * 100.0),
         unit: Some("%".into()),
         reset_at: reset(&value["resetAt"]),
+        expires_at: None,
     })
 }
 
@@ -1369,12 +1663,14 @@ mod tests {
         assert_eq!(kb.reset_at.as_deref(), Some(future));
 
         // No currency is guessed: an undeclared currency stays unitless.
-        let bare = project_key_budget(&json!({"keyBudget": {"limit": 50.0, "used": 10.0}})).unwrap();
+        let bare =
+            project_key_budget(&json!({"keyBudget": {"limit": 50.0, "used": 10.0}})).unwrap();
         assert_eq!(bare.unit, None);
         assert_eq!(bare.label, "Key 预算");
 
         // Unknown durations pass through verbatim instead of being guessed.
-        let odd = project_key_budget(&json!({"keyBudget": {"limit": 50.0, "duration": "90d"}})).unwrap();
+        let odd =
+            project_key_budget(&json!({"keyBudget": {"limit": 50.0, "duration": "90d"}})).unwrap();
         assert_eq!(odd.label, "Key 预算（90d）");
 
         // An expired reset drops the sample: the window already rolled over.
@@ -1393,7 +1689,11 @@ mod tests {
         let row = json!({"provider":"relay", "keyBudget": {"limit": 200.0, "used": 46.5, "duration": "30d", "resetAt": future, "currency": "CNY"}});
         let mock = Mock::new(
             config,
-            vec![("GET /api/providers/quota HTTP/1.1".into(), 200, json!({"quotas":[row]}))],
+            vec![(
+                "GET /api/providers/quota HTTP/1.1".into(),
+                200,
+                json!({"quotas":[row]}),
+            )],
         );
         let snapshot = QuotaService::new(Some(mock.client.clone()))
             .snapshot(None)
@@ -1459,6 +1759,7 @@ mod tests {
         apply_status(
             &mut row,
             &json!({"lastErrorCode":"codex_reauth_required","lastError":"SECRET"}),
+            Adapter::Codex,
         );
         assert_eq!(row.status, QuotaStatus::Reauth);
         assert!(!row.message.unwrap().contains("SECRET"));
@@ -1470,3 +1771,7 @@ mod tests {
         assert!(adapter_windows(Adapter::Kiro, &json!({"windows":[{"name":"old","amount":1,"limit":2,"resetsAt":"2000-01-01T00:00:00Z"}]})).is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "quota/qoder_tests.rs"]
+mod qoder_tests;
