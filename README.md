@@ -93,6 +93,7 @@ npm install -g @wengine-ai/claude-code-router-next@latest && ccr restart
 
 | 版本 | 发布内容 |
 | --- | --- |
+| **v2.3.2453** | CCR 2.3.2453 与 CCR Desktop 0.1.16：修复 /v1/messages 与 /v1/responses 上显式 provider,model 请求被配置靠前的同名模型供应商劫持的问题——只有被点名供应商可规范化拼写，裸名与映射/项目/家族路由语义不变；桌面同步重建内嵌 runtime。 |
 | **v2.3.2452** | CCR Desktop 0.1.15 搭配 Qoder 插件 0.3.8，在额度页展示国际站和中国站的订阅、额外及专属模型积分，支持逐包显示余额和有效期。 |
 | **v2.3.2451** | CCR 2.3.2451 与 CCR Desktop 0.1.14：2450 的打包修正——npm 产物在升版前构建导致内嵌版本仍是 2449、更新检查永真；本版在升版后重建全部产物，功能与 2450 完全相同（阿里云 Token Plan 用量修复 + 桌面回退列表拖拽排序）。 |
 | **v2.3.2450** | CCR 2.3.2450 与 CCR Desktop 0.1.13：修复阿里云 Token Plan 用量不显示——去掉写死的工作区 id（其它账号不再被 NotAuthorised 拒绝），按月计量的单人套餐解析进「30 天」窗口，月度重置不再污染 5h/7d 过期判定；桌面路由页与项目自定义路由的回退列表支持拖拽排序（同列表、4px 阈值、可取消，箭头按钮保留，只读/忙碌列表禁用）。 |
@@ -102,7 +103,6 @@ npm install -g @wengine-ai/claude-code-router-next@latest && ccr restart
 | **v2.3.2446** | CCR 2.3.2446 和 Gemini OAuth 插件 1.0.15 为 Anthropic 工具结果与用户图片、Gemini inline/file 数据以及 OAuth 插件统一补齐缺失的图片 MIME 类型。Gemini 请求不再丢失 inlineData.mime_type，也不再生成 data:undefined 图片链接。网页控制台在配置已保存、但网关由 CCR Desktop 托管而无法通过网页重启时，改为显示警告并引导到桌面端重启，不再误报配置保存失败。 |
 | **v2.3.2445** | CCR Desktop 0.1.9 为控制中心的供应商卡片新增独立的启用/停用开关。切换只写入 `enabled` 字段并回读配置校验；托管（插件自管）供应商的开关保持禁用并提示到插件卡片管理；切换失败时开关回滚并在卡片上显示错误。 |
 | **v2.3.2444** | CCR Desktop 0.1.8 将网页控制台的 Deep Nebula 浅色主题应用到桌面控制中心、菜单栏弹窗和连接帮助页。用量图表使用蓝色柱条，高用量额度条保留红色提示，选中标签页的键盘焦点清晰可见。 |
-| **v2.3.2443** | CCR Desktop 0.1.7 新增 LiteLLM 按 key 预算与人民币支持。LiteLLM 中转供应商可配置为上报所设 API key 自身的预算与已用额度，而不再只有用户预算；额度显示币种可配置（人民币或美元），网页控制台与桌面控制中心的供应商额度卡片按所选币种以 ¥ / $ 显示。Windows x64 桌面客户端 0.1.7 提供从 0.1.6 升级的签名更新。 |
 
 > 仅保留最近 10 个版本，更早版本的发布摘要见 [CHANGELOG-archive.md](./CHANGELOG-archive.md)，完整详细变更记录见 [CHANGELOG.md](./CHANGELOG.md)。
 

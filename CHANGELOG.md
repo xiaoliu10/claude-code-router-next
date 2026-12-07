@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [2.3.2453] - 2026-12-07
+
+### English
+
+- CCR 2.3.2453 fixes a routing hijack on /v1/messages and /v1/responses: an explicit provider,model request is no longer re-owned by an earlier provider in the configuration that merely re-exposes the same model id. Only the named provider may canonicalize its own catalog spelling; bare model names keep first-owner semantics, and Router.models mapping, strict project mode and family-routing precedence are unchanged.
+- When the named provider does not list the requested model, the request follows the documented family-mapping / fallback precedence instead of being silently re-owned by a different provider.
+- CCR Desktop 0.1.16 rebuilds the bundled runtime with this fix; no other desktop behavior changes.
+
+### 中文
+
+- CCR 2.3.2453 修复 /v1/messages 与 /v1/responses 的路由劫持：显式 provider,model 请求不再被配置中靠前、仅重名暴露同一模型 id 的其他供应商认领。只有被点名的供应商可以做自家目录拼写规范化；裸模型名保持 first-owner 语义，Router.models 映射、严格项目模式与家族路由优先级均不变。
+- 被点名供应商未列出所请求模型时，请求按既有文档的家族映射/回退优先级处理，不再被其他供应商静默改派。
+- CCR Desktop 0.1.16 同步重建内嵌 runtime 携带此修复；桌面无其它行为变化。
+
 ## [2.3.2452] - 2026-12-07
 
 ### English
