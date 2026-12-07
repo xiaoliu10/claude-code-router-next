@@ -1601,12 +1601,17 @@ function gfmt(n) {
 const RFC3339 = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)$/i
 
 // when is a time Qoder gives: an RFC 3339 string, else seconds or
-// milliseconds, as a number or its text.
+// milliseconds, as a number or its text. An out-of-range or unparseable
+// value yields undefined instead of throwing RangeError on toISOString.
 function when(v) {
-  if (typeof v === "string" && RFC3339.test(v) && !isNaN(Date.parse(v))) return new Date(v).toISOString()
+  if (typeof v === "string" && RFC3339.test(v)) {
+    const d = Date.parse(v)
+    return Number.isNaN(d) ? undefined : new Date(d).toISOString()
+  }
   const n = typeof v === "number" ? v : typeof v === "string" && v.trim() !== "" ? Number(v.trim()) : NaN
   if (!isFinite(n) || n <= 0) return undefined
-  return new Date(Math.trunc(n < 1e12 ? n * 1000 : n)).toISOString()
+  const d = new Date(Math.trunc(n < 1e12 ? n * 1000 : n))
+  return Number.isNaN(d.getTime()) ? undefined : d.toISOString()
 }
 
 // parseUsage is the plan and each pool of credits the envelope tells.
@@ -1615,27 +1620,55 @@ function parseUsage(env) {
   const u = env.qoderUsage
   if (env.displayMode !== "qoder" || !u || typeof u !== "object" || Array.isArray(u)) return { error: "Qoder: missing quota data" }
   const field = (a, b) => (u[a] !== undefined ? u[a] : u[b])
-  const out = { windows: [] }
+  const out = { windows: [], pools: [] }
   const plan = field("userType", "user_type")
   if (typeof plan === "string") out.plan = plan
   const until = when(field("expiresAt", "expires_at"))
   if (until) out.until = until
   const num = (v) => v === undefined || v === null || typeof v === "number"
   const str = (v) => v === undefined || v === null || typeof v === "string"
-  const add = (b, name) => {
+  const finite = (v) => typeof v === "number" && Number.isFinite(v)
+  const add = (b, name, kind) => {
     if (b === null || typeof b !== "object" || Array.isArray(b)) return
     if (![b.total, b.cap, b.used, b.remaining].every(num) || !str(b.name) || !str(b.unit)) return
     const total = b.total ?? b.cap
-    if (total == null || total <= 0 || (b.used == null && b.remaining == null)) return
-    const used = b.used != null ? b.used : total - b.remaining
-    if (used < 0) return
-    out.windows.push({ name: b.name || name, used: Math.min(100, (100 * used) / total), display: `${gfmt(used)} / ${gfmt(total)} ${b.unit || "credits"}` })
+    if (!finite(total) || total <= 0 || (b.used == null && b.remaining == null)) return
+    if (b.used != null && (!finite(b.used) || b.used < 0)) return
+    if (b.remaining != null && !finite(b.remaining)) return
+    const usedRaw = finite(b.used) ? b.used : null
+    const remRaw = finite(b.remaining) ? b.remaining : null
+    const used = usedRaw != null ? Math.max(0, usedRaw) : total - (remRaw ?? total)
+    if (!Number.isFinite(used) || used < 0) return
+    // Fail closed per package on malformed metadata: a present expiry that is
+    // genuinely unparseable, or a non-boolean availability flag, drops just
+    // this pool instead of silently rendering the balance as never-expiring.
+    // Numeric <= 0 stays a conventional "no expiry" sentinel (when() maps it
+    // to undefined), matching the historical contract rather than epoch-1970.
+    if (b.expiresAt !== undefined && b.expiresAt !== null) {
+      const noExpirySentinel = typeof b.expiresAt === "number" && b.expiresAt <= 0;
+      if (!noExpirySentinel && when(b.expiresAt) === undefined) return;
+    }
+    if (b.available !== undefined && typeof b.available !== "boolean") return
+    // Trust the upstream balance when it is a valid number in range; only
+    // derive when the field is missing or malformed, so a contradictory
+    // payload never silently rewrites an authoritative balance.
+    const remaining = remRaw != null && remRaw >= 0 && remRaw <= total ? remRaw : Math.max(0, total - used)
+    const label = b.name || name
+    out.windows.push({ name: label, used: Math.min(100, (100 * used) / total), display: `${gfmt(used)} / ${gfmt(total)} ${b.unit || "credits"}` })
+    // pools mirrors windows with absolute amounts for clients that render
+    // balances instead of percentages. A dedicated package carries its own
+    // expiry and availability; the numbers stay verbatim either way.
+    const pool = { kind, name: label, used, total, remaining, unit: b.unit || "credits" }
+    const expiresAt = when(b.expiresAt)
+    if (expiresAt) pool.expiresAt = expiresAt
+    if (typeof b.available === "boolean") pool.available = b.available
+    out.pools.push(pool)
   }
-  add(field("userQuota", "user_quota"), "Credits")
-  add(field("addOnQuota", "add_on_quota"), "Add-on credits")
-  add(field("orgResourcePackage", "org_resource_package"), "Shared credits")
+  add(field("userQuota", "user_quota"), "Credits", "subscription")
+  add(field("addOnQuota", "add_on_quota"), "Add-on credits", "addon")
+  add(field("orgResourcePackage", "org_resource_package"), "Shared credits", "shared")
   const dedicated = field("dedicatedResourcePackages", "dedicated_resource_packages")
-  for (const b of Array.isArray(dedicated) ? dedicated : []) add(b, "Dedicated credits")
+  for (const b of Array.isArray(dedicated) ? dedicated : []) add(b, "Dedicated credits", "dedicated")
   return out
 }
 

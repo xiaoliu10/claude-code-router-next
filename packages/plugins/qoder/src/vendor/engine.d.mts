@@ -47,8 +47,22 @@ export interface QoderModelInfo {
 }
 
 /** Usage reading: parsed quota windows plus the sign-in marker. */
+export interface QoderUsagePool {
+  /** Which balance the pool represents. */
+  kind: "subscription" | "addon" | "shared" | "dedicated";
+  name: string;
+  used: number;
+  total: number;
+  remaining: number;
+  unit: string;
+  expiresAt?: string;
+  available?: boolean;
+}
 export interface QoderUsageResult {
   windows: Array<{ name: string; used: number; display: string }>;
+  /** Absolute amounts mirroring windows, for clients that render balances
+   *  instead of percentages. An empty array is authoritative (no valid pools). */
+  pools?: QoderUsagePool[];
   plan?: string;
   until?: string;
   /** Set when the upstream payload was missing or malformed. */

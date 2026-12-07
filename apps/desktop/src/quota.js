@@ -65,7 +65,8 @@
 
   function normalizeWindow(w) {
     var s = w && typeof w === 'object' ? w : {};
-    return { label: toStr(s.label), used: toNum(s.used), limit: toNum(s.limit), remaining: toNum(s.remaining), unit: toStr(s.unit), resetAt: toStr(s.resetAt) };
+    // expiresAt is a package expiry (dedicated credits), not a reset.
+    return { label: toStr(s.label), used: toNum(s.used), limit: toNum(s.limit), remaining: toNum(s.remaining), unit: toStr(s.unit), resetAt: toStr(s.resetAt), ...(toStr(s.expiresAt) ? { expiresAt: toStr(s.expiresAt) } : {}) };
   }
   function normalizeStepPlan(s) {
     var state = ['known', 'partial', 'stale'].includes(s.state) ? s.state : 'unavailable';
@@ -168,13 +169,22 @@
     var used = toNum(w.used), limit = toNum(w.limit), remaining = toNum(w.remaining);
     var suffix = toStr(w.unit) ? ' ' + toStr(w.unit) : '';
     var parts = [];
-    if (used !== null && limit !== null) parts.push('已用 ' + formatAmount(used) + ' / ' + formatAmount(limit) + suffix);
+    if (used !== null && limit !== null) {
+      parts.push('已用 ' + formatAmount(used) + ' / ' + formatAmount(limit) + suffix);
+      // Amount-based balances (credits, currency) also spell out the remaining
+      // balance; percent windows keep the compact used/total form.
+      if (remaining !== null && toStr(w.unit) !== '%') parts.push('剩余 ' + formatAmount(remaining) + suffix);
+    }
     else if (remaining !== null && limit !== null) parts.push('剩余 ' + formatAmount(remaining) + ' / ' + formatAmount(limit) + suffix);
     else if (remaining !== null) parts.push('剩余 ' + formatAmount(remaining) + suffix);
     else if (used !== null) parts.push('已用 ' + formatAmount(used) + suffix);
     else if (limit !== null) parts.push('总额度 ' + formatAmount(limit) + suffix);
     var reset = formatResetTime(w.resetAt, now);
     if (reset) parts.push('重置 ' + reset.absolute + (reset.relative ? '（' + reset.relative + '）' : ''));
+    // A package expiry (e.g. dedicated credits) is not a replenishment: it
+    // must never render with the reset wording.
+    var expiry = formatResetTime(w.expiresAt, now);
+    if (expiry) parts.push('到期 ' + expiry.absolute + (expiry.relative ? '（' + expiry.relative + '）' : ''));
     return parts.length ? parts.join(' · ') : '暂无数据';
   }
 
