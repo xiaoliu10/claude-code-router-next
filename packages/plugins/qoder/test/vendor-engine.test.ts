@@ -166,14 +166,36 @@ describe("vendor engine failures and quota", () => {
         { name: "Dedicated credits", used: 10, display: "1 / 10 credits" },
       ],
       pools: [
-        { name: "Credits", used: 25, total: 100, remaining: 75, unit: "credits" },
-        { name: "Add-on credits", used: 10, total: 50, remaining: 40, unit: "credits" },
-        { name: "Team", used: 30, total: 20, remaining: -10, unit: "units" },
-        { name: "Dedicated credits", used: 1, total: 10, remaining: 9, unit: "credits" },
+        { kind: "subscription", name: "Credits", used: 25, total: 100, remaining: 75, unit: "credits" },
+        { kind: "addon", name: "Add-on credits", used: 10, total: 50, remaining: 40, unit: "credits" },
+        { kind: "shared", name: "Team", used: 30, total: 20, remaining: 0, unit: "units" },
+        { kind: "dedicated", name: "Dedicated credits", used: 1, total: 10, remaining: 9, unit: "credits" },
       ],
     })
     expect(p.parseUsage({ displayMode: "enterprise" })).toEqual({ plan: "Enterprise" })
     expect(p.parseUsage({})).toEqual({ error: "Qoder: missing quota data" })
+  })
+
+  it("trusts an in-range authoritative remaining instead of recomputing it", () => {
+    const p = make()._internal
+    // used 20 but the upstream balance says 70 of 100 remain: the balance wins.
+    const r = p.parseUsage({ displayMode: "qoder", qoderUsage: { dedicated_resource_packages: [
+      { total: 100, used: 20, remaining: 70, unit: "credits" }] } })
+    expect(r.pools[0].remaining).toBe(70)
+    // An out-of-range remaining is rejected and derived instead of echoed.
+    const bad = p.parseUsage({ displayMode: "qoder", qoderUsage: { dedicated_resource_packages: [
+      { total: 100, used: 20, remaining: 999, unit: "credits" }] } })
+    expect(bad.pools[0].remaining).toBe(80)
+  })
+
+  it("isolates an unparseable expiry without dropping the whole payload", () => {
+    const p = make()._internal
+    // A huge numeric timestamp used to throw RangeError and abort all pools.
+    const r = p.parseUsage({ displayMode: "qoder", qoderUsage: { dedicated_resource_packages: [
+      { total: 10000, used: 0, remaining: 10000, unit: "credits", expiresAt: 1e17 },
+      { total: 10, used: 1, unit: "credits", expiresAt: "not-a-date" }] } })
+    expect(r.pools).toHaveLength(2)
+    expect(r.pools.every(pool => pool.expiresAt === undefined)).toBe(true)
   })
 
   it("carries dedicated package expiry and availability into pools verbatim", () => {
@@ -182,10 +204,10 @@ describe("vendor engine failures and quota", () => {
       dedicated_resource_packages: [{ total: 10000, used: 0, remaining: 10000, name: "campaign-dedicated", unit: "credits",
         expiresAt: 1796659139000, available: true }, { total: 500, used: 500, available: false, expiresAt: 0 }] } })
     expect(r.pools).toEqual([
-      { name: "Credits", used: 0, total: 100, remaining: 100, unit: "credits" },
-      { name: "campaign-dedicated", used: 0, total: 10000, remaining: 10000, unit: "credits",
+      { kind: "subscription", name: "Credits", used: 0, total: 100, remaining: 100, unit: "credits" },
+      { kind: "dedicated", name: "campaign-dedicated", used: 0, total: 10000, remaining: 10000, unit: "credits",
         expiresAt: new Date(1796659139000).toISOString(), available: true },
-      { name: "Dedicated credits", used: 500, total: 500, remaining: 0, unit: "credits", available: false },
+      { kind: "dedicated", name: "Dedicated credits", used: 500, total: 500, remaining: 0, unit: "credits", available: false },
     ])
     expect(r.windows).toHaveLength(3)
   })
@@ -448,7 +470,7 @@ describe("vendor engine chat", () => {
 
   it("stops queue recovery after ten resends and returns retry_after", async () => {
     let posts = 0
-    const fetch = vi.fn(async (url, init) => {
+    const fetch = vi.fn(async (url, _init) => {
       if (String(url).includes("/model/list")) return listing()
       if (String(url).includes("/queue/status")) return Response.json({ isQueued: false })
       posts++

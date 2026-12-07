@@ -323,6 +323,7 @@ impl QuotaService {
                 if row.step_plan.is_some() {
                     *row = project_step_plan(row.clone(), &Value::Null);
                 }
+                prune_expired_windows(row);
             }
             return Ok(cache.snapshot.clone());
         };
@@ -352,6 +353,9 @@ impl QuotaService {
             return Err("Provider is no longer configured".into());
         }
         if cache.throttled(&provider, stamp) {
+            for row in &mut cache.snapshot.providers {
+                prune_expired_windows(row);
+            }
             return Ok(cache.snapshot.clone());
         }
         let client = self.client.as_ref().expect("config requires client");
@@ -440,6 +444,10 @@ impl QuotaService {
             }
         }
         cache.step_plan_identities = step_plan_identities;
+        let mut providers = providers;
+        for row in &mut providers {
+            prune_expired_windows(row);
+        }
         cache.snapshot = QuotaSnapshot {
             providers,
             updated_at: stamp,
@@ -460,6 +468,20 @@ fn reuse_row(configured: ProviderQuota, previous: Option<&ProviderQuota>) -> Pro
         None => configured,
     }
 }
+fn is_qoder_quota_name(name: &str) -> bool {
+    matches!(name, "qoder-subscription" | "qoder-cn-subscription")
+}
+
+// A package whose own expiry has passed must never remain displayed as a
+// consumable balance, including across offline reads and throttled snapshots.
+fn prune_expired_windows(row: &mut ProviderQuota) {
+    row.windows.retain(|w| {
+        w.expires_at
+            .as_deref()
+            .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok())
+            .is_none_or(|date| date.unix_timestamp_nanos() > now() as i128 * 1_000_000)
+    });
+}
 fn preserve_stale(mut row: ProviderQuota, previous: Option<&ProviderQuota>) -> ProviderQuota {
     // The gateway owns Step Plan staleness and credential invalidation. Never merge account samples.
     if row.step_plan.is_some() || previous.is_some_and(|old| old.step_plan.is_some()) {
@@ -470,12 +492,34 @@ fn preserve_stale(mut row: ProviderQuota, previous: Option<&ProviderQuota>) -> P
         QuotaStatus::Unavailable | QuotaStatus::Reauth | QuotaStatus::Cooling
     ) {
         if let Some(previous) = previous.filter(|r| !r.windows.is_empty()) {
-            row.windows = previous.windows.clone();
-            row.updated_at = previous.updated_at;
-            if row.plan.is_none() {
-                row.plan = previous.plan.clone();
+            // A re-authorized / switched account can no longer trust the old
+            // identity's balances: Qoder drops them instead of resurfacing them.
+            let drop_for_identity =
+                is_qoder_quota_name(&row.name) && row.status == QuotaStatus::Reauth;
+            if !drop_for_identity {
+                // Never resurrect a package whose own expiry has passed.
+                let fresh: Vec<QuotaWindow> = previous
+                    .windows
+                    .iter()
+                    .filter(|w| {
+                        w.expires_at
+                            .as_deref()
+                            .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok())
+                            .is_none_or(|date| {
+                                date.unix_timestamp_nanos() > now() as i128 * 1_000_000
+                            })
+                    })
+                    .cloned()
+                    .collect();
+                if !fresh.is_empty() {
+                    row.windows = fresh;
+                    row.updated_at = previous.updated_at;
+                    if row.plan.is_none() {
+                        row.plan = previous.plan.clone();
+                    }
+                    row.message = Some("刷新失败，显示上次已知数据（可能过期）".into());
+                }
             }
-            row.message = Some("刷新失败，显示上次已知数据（可能过期）".into());
         }
     }
     row
@@ -601,15 +645,18 @@ async fn refresh(
                     row.message = Some("来源报告数据已过期".into());
                 }
                 if matches!(entry.adapter, Adapter::Qoder | Adapter::QoderCn) {
-                    // The plugin owns upstream sampling: trust its observation
-                    // time over the desktop read time, and flag stale caches.
-                    if let Some(observed) = value["observedAt"]
-                        .as_u64()
-                        .filter(|t| *t > 0 && *t <= now() + 60_000)
-                    {
-                        row.updated_at = Some(observed);
+                    // The plugin owns upstream sampling. Only adopt its
+                    // observation time when a balance actually rendered, so an
+                    // unknown sample cannot backdate/refresh the card.
+                    if row.status == QuotaStatus::Ready {
+                        if let Some(observed) = value["observedAt"]
+                            .as_u64()
+                            .filter(|t| *t > 0 && *t <= now() + 60_000)
+                        {
+                            row.updated_at = Some(observed);
+                        }
                     }
-                    if value["stale"] == true {
+                    if value["stale"] == true && row.status == QuotaStatus::Ready {
                         row.message = Some("插件报告为缓存数据，可能不是最新用量".into());
                     }
                 }
@@ -624,7 +671,7 @@ async fn refresh(
                 .plan
                 .or_else(|| text(&status["plan"]))
                 .or_else(|| text(&status["tier"]));
-            apply_status(&mut row, &status);
+            apply_status(&mut row, &status, entry.adapter);
             if row.status == QuotaStatus::Reauth
                 && matches!(entry.adapter, Adapter::Qoder | Adapter::QoderCn)
             {
@@ -649,17 +696,21 @@ fn fail(row: &mut ProviderQuota, error: SourceError) {
     row.status = status;
     row.message = Some(message.into());
 }
-fn apply_status(row: &mut ProviderQuota, status: &Value) {
+fn apply_status(row: &mut ProviderQuota, status: &Value, adapter: Adapter) {
     let code = status["lastErrorCode"]
         .as_str()
         .or_else(|| status["lastError"]["code"].as_str())
         .unwrap_or("");
     let accounts = status["accounts"].as_array();
+    // The top-level `expired` boolean is qoder/cursor taxonomy; only the
+    // qoder adapters honor it so a future plugin can't inherit the mapping.
+    let expired_bool =
+        matches!(adapter, Adapter::Qoder | Adapter::QoderCn) && status["expired"] == true;
     if matches!(
         code,
         "codex_reauth_required" | "gemini_oauth_reauth_required" | "qoder_reauth_required"
     ) || status["status"] == "expired"
-        || status["expired"] == true
+        || expired_bool
         || accounts.is_some_and(|a| !a.is_empty() && a.iter().all(|a| a["needReauth"] == true))
     {
         fail(row, SourceError::Reauth);
@@ -904,62 +955,93 @@ fn adapter_windows(adapter: Adapter, value: &Value) -> Vec<QuotaWindow> {
                 .unwrap_or_default()
         }
         Adapter::Qoder | Adapter::QoderCn => {
-            let mut result = Vec::new();
-            match value["pools"].as_array() {
-                Some(rows) => {
-                    for v in rows {
-                        let Some(label) = text(&v["name"]) else {
-                            continue;
-                        };
-                        let Some(total) = number(&v["total"]).filter(|n| *n > 0.0) else {
-                            continue;
-                        };
-                        // An expired or disabled package is not a consumable
-                        // balance and must not render as one.
-                        if v["available"] == false || !live(&v["expiresAt"]) {
-                            continue;
-                        }
-                        let used = number(&v["used"]).unwrap_or(total);
-                        let remaining =
-                            number(&v["remaining"]).unwrap_or_else(|| (total - used).max(0.0));
-                        result.push(QuotaWindow {
-                            label,
-                            used: Some(used),
-                            limit: Some(total),
-                            remaining: Some(remaining.max(0.0)),
-                            unit: text(&v["unit"]),
-                            reset_at: None,
-                            expires_at: reset(&v["expiresAt"]),
-                        });
-                    }
-                }
-                // Legacy plugin snapshots predate structured pools; render the
-                // percent windows instead of showing nothing.
-                None => {
-                    for v in value["windows"].as_array().into_iter().flatten() {
-                        let Some(used) = number(&v["used"]) else {
-                            continue;
-                        };
-                        if !(0.0..=100.0).contains(&used) {
-                            continue;
-                        }
-                        result.push(QuotaWindow {
-                            label: text(&v["name"]).unwrap_or_else(|| "配额".into()),
-                            used: Some(used),
-                            limit: Some(100.0),
-                            remaining: Some(100.0 - used),
-                            unit: Some("%".into()),
-                            reset_at: None,
-                            expires_at: None,
-                        });
-                    }
-                }
-            }
-            result
+            // Qoder has its own strict contract; the generic projection
+            // cannot validate the snapshot envelope.
+            qoder_windows(value).unwrap_or_default()
         }
         Adapter::Aggregate => vec![],
     }
 }
+fn qoder_windows(value: &Value) -> Option<Vec<QuotaWindow>> {
+    // Only the plugin's "known" snapshot may render a balance. An unknown
+    // sample and every malformed envelope fail closed to no windows.
+    if value["known"] != true {
+        return None;
+    }
+    let mut result = Vec::new();
+    match value.get("pools") {
+        // Structured pools (plugin >= 0.3.8): validate every field strictly.
+        // An empty array carries no pools, so a plugin still emitting legacy
+        // windows is allowed to fall through rather than showing an empty card.
+        Some(Value::Array(rows)) if !rows.is_empty() => {
+            for v in rows {
+                let Some(label) = text(&v["name"]) else {
+                    continue;
+                };
+                let Some(total) = number(&v["total"]).filter(|n| *n > 0.0) else {
+                    continue;
+                };
+                // A disabled or expired package is not a consumable balance.
+                if v["available"] == false {
+                    continue;
+                }
+                let expires = reset(&v["expiresAt"]);
+                if v["expiresAt"].is_string() && expires.is_none()
+                    || expires.is_some() && !live(&v["expiresAt"])
+                {
+                    continue;
+                }
+                // A missing/non-numeric used must not be silently filled with
+                // the full amount: drop the row instead of claiming exhaustion.
+                let Some(used) = number(&v["used"]) else {
+                    continue;
+                };
+                if used > total {
+                    continue;
+                }
+                let remaining = match number(&v["remaining"]) {
+                    Some(rem) if rem <= total => rem,
+                    // Derive only when the upstream balance is absent/invalid.
+                    _ => total - used,
+                };
+                result.push(QuotaWindow {
+                    label,
+                    used: Some(used),
+                    limit: Some(total),
+                    remaining: Some(remaining.max(0.0)),
+                    unit: text(&v["unit"]),
+                    reset_at: None,
+                    expires_at: expires,
+                });
+            }
+        }
+        // Legacy plugin snapshots have no pools field (or an empty one); fall
+        // back to the percent windows. A present-but-wrong-typed pools is NOT legacy.
+        Some(Value::Array(_)) | None => {
+            for v in value["windows"].as_array().into_iter().flatten() {
+                let Some(used) = number(&v["used"]) else {
+                    continue;
+                };
+                if !(0.0..=100.0).contains(&used) {
+                    continue;
+                }
+                result.push(QuotaWindow {
+                    label: text(&v["name"]).unwrap_or_else(|| "配额".into()),
+                    used: Some(used),
+                    limit: Some(100.0),
+                    remaining: Some(100.0 - used),
+                    unit: Some("%".into()),
+                    reset_at: None,
+                    expires_at: None,
+                });
+            }
+        }
+        // pools present with a non-array type: malformed, do not guess.
+        Some(_) => return None,
+    }
+    Some(result)
+}
+
 fn gemini_window(label: String, value: &Value) -> Option<QuotaWindow> {
     let remaining = number(&value["remaining"]).filter(|n| *n <= 1.0)?;
     if !live(&value["resetAt"]) {
@@ -1575,6 +1657,7 @@ mod tests {
         apply_status(
             &mut row,
             &json!({"lastErrorCode":"codex_reauth_required","lastError":"SECRET"}),
+            Adapter::Codex,
         );
         assert_eq!(row.status, QuotaStatus::Reauth);
         assert!(!row.message.unwrap().contains("SECRET"));
@@ -1754,5 +1837,188 @@ mod tests {
         assert_eq!(row.status, QuotaStatus::Unavailable);
         assert_eq!(row.message.as_deref(), Some("配额暂不可用"));
         mock.finish().await;
+    }
+
+    #[test]
+    fn qoder_windows_fail_closed_on_unknown_and_malformed_envelopes() {
+        // An unknown snapshot never renders a balance: it returns None (rejected),
+        // which the caller turns into an empty/Unavailable card.
+        assert!(qoder_windows(&json!({
+            "known": false, "pools": [{"name":"p","total":100,"used":1,"remaining":99}]
+        }))
+        .is_none());
+        // A present-but-wrong-typed pools is NOT legacy: no windows fallback.
+        assert!(qoder_windows(&json!({
+            "known": true, "pools": "junk", "windows": [{"name":"w","used":50}]
+        }))
+        .is_none());
+        // Missing used must not be filled as a fully consumed pool.
+        let missing_used = qoder_windows(&json!({
+            "known": true, "pools": [{"name":"p","total":100,"remaining":99}]
+        }))
+        .unwrap();
+        assert!(missing_used.is_empty());
+        // An unparseable expiry drops just that row; a live sibling survives.
+        let expiry = qoder_windows(&json!({
+            "known": true, "pools": [
+                {"name":"bad","total":10,"used":1,"remaining":9,"expiresAt":"garbage"},
+                {"name":"good","total":10,"used":1,"remaining":9,"expiresAt":"2100-01-01T00:00:00Z"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(expiry.len(), 1);
+        assert_eq!(expiry[0].label, "good");
+        // A string-typed availability is ignored, not treated as true/false.
+        let avail = qoder_windows(&json!({
+            "known": true, "pools": [{"name":"p","total":100,"used":0,"remaining":100,"available":"false"}]
+        }))
+        .unwrap();
+        assert_eq!(avail.len(), 1);
+        // used > total fails closed for that row.
+        assert!(qoder_windows(&json!({
+            "known": true, "pools": [{"name":"p","total":10,"used":110,"remaining":0}]
+        }))
+        .unwrap()
+        .is_empty());
+        // An expired numeric epoch is dropped.
+        assert!(qoder_windows(&json!({
+            "known": true, "pools": [{"name":"p","total":10,"used":1,"remaining":9,"expiresAt":1000}]
+        }))
+        .unwrap()
+        .is_empty());
+        // m4: an empty pools array falls through to legacy percent windows
+        // instead of producing an empty card.
+        let empty_fallback = qoder_windows(&json!({
+            "known": true, "pools": [], "windows": [{"name":"Credits","used":40}]
+        }))
+        .unwrap();
+        assert_eq!(empty_fallback.len(), 1);
+        assert_eq!(empty_fallback[0].unit.as_deref(), Some("%"));
+        // A non-array, non-null pools is malformed and does NOT fall back.
+        assert!(qoder_windows(&json!({
+            "known": true, "pools": {}, "windows": [{"name":"Credits","used":40}]
+        }))
+        .is_none());
+    }
+
+    #[test]
+    fn expired_bool_only_maps_qoder_adapters_to_reauth() {
+        // m9: the shared status predicate must not leak qoder's boolean
+        // `expired` taxonomy onto other adapters.
+        let payload = json!({"status":"connected","expired":true});
+        let mut qoder_row = configured_rows(&json!({"Providers":[
+            {"name":"qoder-subscription","qoder_managed":true}
+        ]}))
+        .remove(0)
+        .row;
+        apply_status(&mut qoder_row, &payload, Adapter::Qoder);
+        assert_eq!(qoder_row.status, QuotaStatus::Reauth);
+        let mut codex_row = configured_rows(&json!({"Providers":[
+            {"name":"codex-subscription","codex_managed":true}
+        ]}))
+        .remove(0)
+        .row;
+        apply_status(&mut codex_row, &payload, Adapter::Codex);
+        assert_ne!(codex_row.status, QuotaStatus::Reauth);
+    }
+
+    #[tokio::test]
+    async fn qoder_stale_snapshot_keeps_ready_status_with_cache_message() {
+        // m6: pin the stale-cache wording end to end so a mutation cannot
+        // silently drop it while keeping every suite green.
+        let config = json!({"Providers":[{"name":"qoder-subscription","qoder_managed":true}]});
+        let observed = now() - 1_000;
+        let mock = Mock::new(
+            config.clone(),
+            vec![
+                (
+                    "GET /api/qoder/status HTTP/1.1".into(),
+                    200,
+                    json!({"status":"connected"}),
+                ),
+                (
+                    "POST /api/qoder/usage HTTP/1.1".into(),
+                    200,
+                    json!({
+                        "known": true, "stale": true, "observedAt": observed,
+                        "pools": [{"kind":"dedicated","name":"p","total":10,"used":1,
+                            "remaining":9,"unit":"credits","available":true}]
+                    }),
+                ),
+            ],
+        );
+        let snapshot = QuotaService::new(Some(mock.client.clone()))
+            .snapshot(Some("qoder-subscription".into()))
+            .await
+            .unwrap();
+        let row = &snapshot.providers[0];
+        assert_eq!(row.status, QuotaStatus::Ready);
+        assert_eq!(
+            row.message.as_deref(),
+            Some("插件报告为缓存数据，可能不是最新用量")
+        );
+        assert_eq!(row.updated_at, Some(observed));
+        mock.finish().await;
+    }
+
+    #[test]
+    fn qoder_reauth_drops_cached_balances_and_expired_packages_are_pruned() {
+        let previous = ProviderQuota {
+            name: "qoder-subscription".into(),
+            enabled: true,
+            managed: true,
+            codex_reset_eligible: false,
+            plan: Some("Pro".into()),
+            status: QuotaStatus::Ready,
+            message: None,
+            windows: vec![
+                QuotaWindow {
+                    label: "live".into(),
+                    used: Some(1.0),
+                    limit: Some(10.0),
+                    remaining: Some(9.0),
+                    unit: Some("credits".into()),
+                    reset_at: None,
+                    expires_at: Some("2100-01-01T00:00:00Z".into()),
+                },
+                QuotaWindow {
+                    label: "expired-package".into(),
+                    used: Some(1.0),
+                    limit: Some(10.0),
+                    remaining: Some(9.0),
+                    unit: Some("credits".into()),
+                    reset_at: None,
+                    expires_at: Some("2000-01-01T00:00:00Z".into()),
+                },
+            ],
+            step_plan: None,
+            updated_at: Some(123),
+        };
+        // Reauth for Qoder clears the old identity's balances entirely.
+        let mut reauth_row = ProviderQuota {
+            status: QuotaStatus::Reauth,
+            ..previous.clone()
+        };
+        reauth_row.windows = vec![];
+        let merged = preserve_stale(reauth_row, Some(&previous));
+        assert!(
+            merged.windows.is_empty(),
+            "reauth must drop cached balances"
+        );
+        assert_eq!(merged.status, QuotaStatus::Reauth);
+        // A plain Unavailable refresh keeps only non-expired windows.
+        let unavailable = ProviderQuota {
+            status: QuotaStatus::Unavailable,
+            windows: vec![],
+            ..previous.clone()
+        };
+        let kept = preserve_stale(unavailable, Some(&previous));
+        assert_eq!(kept.windows.len(), 1);
+        assert_eq!(kept.windows[0].label, "live");
+        // prune helper used on the offline/throttled paths.
+        let mut offline = previous.clone();
+        prune_expired_windows(&mut offline);
+        assert_eq!(offline.windows.len(), 1);
+        assert_eq!(offline.windows[0].label, "live");
     }
 }

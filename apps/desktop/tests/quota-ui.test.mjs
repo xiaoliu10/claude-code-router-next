@@ -140,6 +140,10 @@ test("dedicated-credit expiry renders as 到期, never as 重置, and survives n
   assert.ok(empty.includes("到期"))
   // A window without expiry renders exactly as before.
   assert.ok(!Q.describeWindow({ ...pkg, expiresAt: null }, now).includes("到期"))
+  // m8: percent windows keep the compact used/total form and never get a 剩余 segment.
+  const pct = Q.describeWindow({ label: "Credits", unit: "%", used: 39.11, limit: 100, remaining: 60.89, resetAt: null, expiresAt: null }, now)
+  assert.ok(pct.includes("已用 39.11 / 100 %"))
+  assert.ok(!pct.includes("剩余"))
   // Normalization keeps the expiry and drops unknown credential-like fields.
   const s = Q.normalizeSnapshot({
     providers: [{ name: "q", status: "ready", windows: [{ label: "p", used: 1, limit: 2, remaining: 1, expiresAt: new Date(2027, 0, 1).toISOString(), apiKey: "secret", token: "secret" }] }],

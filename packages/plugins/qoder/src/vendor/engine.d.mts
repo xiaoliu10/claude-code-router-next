@@ -48,6 +48,8 @@ export interface QoderModelInfo {
 
 /** Usage reading: parsed quota windows plus the sign-in marker. */
 export interface QoderUsagePool {
+  /** Which balance the pool represents. */
+  kind: "subscription" | "addon" | "shared" | "dedicated";
   name: string;
   used: number;
   total: number;

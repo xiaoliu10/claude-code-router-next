@@ -28,7 +28,8 @@ export interface QoderServiceOptions {
   /** Test seam for scheduler jitter. */
   rand?: () => number;
 }
-export interface QoderUsagePool { name: string; used: number; total: number; remaining: number; unit: string; expiresAt?: string; available?: boolean }
+const POOL_KINDS = new Set(["subscription", "addon", "shared", "dedicated"])
+export interface QoderUsagePool { kind: "subscription" | "addon" | "shared" | "dedicated"; name: string; used: number; total: number; remaining: number; unit: string; expiresAt?: string; available?: boolean }
 export interface QoderUsageSnapshot { known: boolean; stale: boolean; observedAt?: number;
   windows: Array<{ name: string; used: number; display: string }>; pools?: QoderUsagePool[]; plan?: string; until?: string; coolingUntil?: number }
 
@@ -415,8 +416,12 @@ export class QoderAuthService {
         this.noteUpstreamSuccess();
         this.usage = { known: true, stale: false, observedAt: Date.now(), windows: result.windows,
           pools: Array.isArray(result.pools)
-            ? result.pools.slice(0, 64).filter(p => p && typeof p.name === "string" && p.name.length <= 200
-              && Number.isFinite(p.used) && Number.isFinite(p.total) && Number.isFinite(p.remaining) && p.total > 0)
+            ? result.pools.slice(0, 64).filter(p => p && POOL_KINDS.has(p.kind) && typeof p.name === "string" && p.name.length > 0 && p.name.length <= 200
+              && Number.isFinite(p.used) && Number.isFinite(p.total) && Number.isFinite(p.remaining)
+              && p.total > 0 && p.used >= 0 && p.remaining >= 0 && p.remaining <= p.total
+              && (p.expiresAt === undefined || typeof p.expiresAt === "string")
+              && (p.available === undefined || typeof p.available === "boolean")
+              && typeof p.unit === "string" && p.unit.length <= 32)
             : undefined,
           plan: result.plan, until: result.until };
       } catch { return snapshot(); }

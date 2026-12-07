@@ -1601,12 +1601,17 @@ function gfmt(n) {
 const RFC3339 = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)$/i
 
 // when is a time Qoder gives: an RFC 3339 string, else seconds or
-// milliseconds, as a number or its text.
+// milliseconds, as a number or its text. An out-of-range or unparseable
+// value yields undefined instead of throwing RangeError on toISOString.
 function when(v) {
-  if (typeof v === "string" && RFC3339.test(v) && !isNaN(Date.parse(v))) return new Date(v).toISOString()
+  if (typeof v === "string" && RFC3339.test(v)) {
+    const d = Date.parse(v)
+    return Number.isNaN(d) ? undefined : new Date(d).toISOString()
+  }
   const n = typeof v === "number" ? v : typeof v === "string" && v.trim() !== "" ? Number(v.trim()) : NaN
   if (!isFinite(n) || n <= 0) return undefined
-  return new Date(Math.trunc(n < 1e12 ? n * 1000 : n)).toISOString()
+  const d = new Date(Math.trunc(n < 1e12 ? n * 1000 : n))
+  return Number.isNaN(d.getTime()) ? undefined : d.toISOString()
 }
 
 // parseUsage is the plan and each pool of credits the envelope tells.
@@ -1622,29 +1627,36 @@ function parseUsage(env) {
   if (until) out.until = until
   const num = (v) => v === undefined || v === null || typeof v === "number"
   const str = (v) => v === undefined || v === null || typeof v === "string"
-  const add = (b, name) => {
+  const finite = (v) => typeof v === "number" && Number.isFinite(v)
+  const add = (b, name, kind) => {
     if (b === null || typeof b !== "object" || Array.isArray(b)) return
     if (![b.total, b.cap, b.used, b.remaining].every(num) || !str(b.name) || !str(b.unit)) return
     const total = b.total ?? b.cap
     if (total == null || total <= 0 || (b.used == null && b.remaining == null)) return
-    const used = b.used != null ? b.used : total - b.remaining
-    if (used < 0) return
+    const usedRaw = finite(b.used) ? b.used : null
+    const remRaw = finite(b.remaining) ? b.remaining : null
+    const used = usedRaw != null ? Math.max(0, usedRaw) : total - (remRaw ?? total)
+    if (!Number.isFinite(used) || used < 0) return
+    // Trust the upstream balance when it is a valid number in range; only
+    // derive when the field is missing or malformed, so a contradictory
+    // payload never silently rewrites an authoritative balance.
+    const remaining = remRaw != null && remRaw >= 0 && remRaw <= total ? remRaw : Math.max(0, total - used)
     const label = b.name || name
     out.windows.push({ name: label, used: Math.min(100, (100 * used) / total), display: `${gfmt(used)} / ${gfmt(total)} ${b.unit || "credits"}` })
     // pools mirrors windows with absolute amounts for clients that render
     // balances instead of percentages. A dedicated package carries its own
     // expiry and availability; the numbers stay verbatim either way.
-    ;(out.pools ??= []).push({
-      name: label, used, total, remaining: total - used, unit: b.unit || "credits",
-      ...(when(b.expiresAt) ? { expiresAt: when(b.expiresAt) } : {}),
-      ...(typeof b.available === "boolean" ? { available: b.available } : {}),
-    })
+    const pool = { kind, name: label, used, total, remaining, unit: b.unit || "credits" }
+    const expiresAt = when(b.expiresAt)
+    if (expiresAt) pool.expiresAt = expiresAt
+    if (typeof b.available === "boolean") pool.available = b.available
+    ;(out.pools ??= []).push(pool)
   }
-  add(field("userQuota", "user_quota"), "Credits")
-  add(field("addOnQuota", "add_on_quota"), "Add-on credits")
-  add(field("orgResourcePackage", "org_resource_package"), "Shared credits")
+  add(field("userQuota", "user_quota"), "Credits", "subscription")
+  add(field("addOnQuota", "add_on_quota"), "Add-on credits", "addon")
+  add(field("orgResourcePackage", "org_resource_package"), "Shared credits", "shared")
   const dedicated = field("dedicatedResourcePackages", "dedicated_resource_packages")
-  for (const b of Array.isArray(dedicated) ? dedicated : []) add(b, "Dedicated credits")
+  for (const b of Array.isArray(dedicated) ? dedicated : []) add(b, "Dedicated credits", "dedicated")
   return out
 }
 
