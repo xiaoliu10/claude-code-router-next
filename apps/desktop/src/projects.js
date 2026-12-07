@@ -36,6 +36,11 @@
   function errorMessage(err) {
     var message = typeof err === 'string' ? err : err && typeof err.message === 'string' ? err.message : '';
     if (/修改|过期|stale|revision/i.test(message)) return STALE_MSG;
+    // Routing-target diagnostics from the control service are fixed-shape,
+    // secret-free and already specific (which choice, why unavailable); pass
+    // them through instead of hiding the actionable detail behind a generic
+    // banner. Other failures keep the safe generic wording.
+    if (/^Routing choice \".*\" is no longer available/.test(message)) return message;
     return '操作失败，请检查服务状态后重试；未保存的修改已保留。';
   }
   function clone(v) { return v == null ? v : JSON.parse(JSON.stringify(v)); }
