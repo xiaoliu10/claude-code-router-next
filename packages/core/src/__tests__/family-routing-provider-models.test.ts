@@ -214,6 +214,13 @@ describe("an explicit provider prefix owns the request over same-name models of 
     expect(await routeWithProviders("claude-opus-5-5", [FIRST, SECOND], { families: { opus: { default: FAMILY_MODEL } } })).toBe("gemini-oauth,claude-opus-5-5");
   });
 
+  it("keeps first-owner semantics for a whitespace-only provider part (review probe)", async () => {
+    // " ,model" trims to an empty prefix, which disables the guard: the
+    // pre-existing leniency is load-bearing for backward compatibility, so a
+    // refactor of hasProviderPrefix/trim must not silently tighten it.
+    expect(await routeWithProviders(" ,qwen3.8-27b", [REMOTE, LOCAL])).toBe("vllm-remote,qwen3.8-27b");
+  });
+
   it("no longer re-owns a qualified name by a different provider when the named one lacks the model", async () => {
     // "glm,claude-opus-5-5": glm does not list the id, gemini-oauth does. Before
     // the fix the request was silently rewritten to gemini-oauth. Now no owner
