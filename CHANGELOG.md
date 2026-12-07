@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [2.3.2452] - 2026-12-07
+
+### English
+
+- CCR Desktop 0.1.15 shows Qoder subscription, add-on, shared and dedicated-model credits in the Quota tab with Qoder plugin 0.3.8. The international and China sites have independent cards.
+- Each dedicated package shows its own remaining credits and expiry. Exhausted balances display zero. Expired, disabled and malformed packages are excluded.
+- The desktop checks the plugin connection around each usage read. A failed connection check or a changed account clears the quota rows. Cached observations carry their original timestamp and a warning.
+
+### 中文
+
+- CCR Desktop 0.1.15 搭配 Qoder 插件 0.3.8，可在「额度」页查看订阅、额外、共享及专属模型积分。国际站和中国站分别展示。
+- 专属积分包逐笔显示剩余积分与到期时间。已用尽的余额显示为零。过期、禁用或数据异常的积分包会被过滤。
+- 桌面在查询用量前后核对插件连接。连接校验失败或账号发生变化时清空额度行。缓存数据会保留采样时间并标注提示。
+
 ## [2.3.2451] - 2026-12-03
 
 ### English
