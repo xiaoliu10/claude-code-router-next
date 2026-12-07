@@ -360,7 +360,7 @@ describe("vendor engine PAT and refresh", () => {
     const engine = make(fetch, { onRefresh })
     const cred = credential({ expires: NOW + 1000 })
     await engine.models(cred)
-    expect(await engine.usage(cred)).toEqual({ windows: [], signIn: "kept" })
+    expect(await engine.usage(cred)).toEqual({ windows: [], pools: [], signIn: "kept" })
     await (await engine.chat(cred, input())).text()
     expect(fetch.mock.calls.filter(([url]) => String(url).endsWith("/refresh"))).toHaveLength(1)
     expect(onRefresh).toHaveBeenCalledTimes(1)

@@ -1620,7 +1620,7 @@ function parseUsage(env) {
   const u = env.qoderUsage
   if (env.displayMode !== "qoder" || !u || typeof u !== "object" || Array.isArray(u)) return { error: "Qoder: missing quota data" }
   const field = (a, b) => (u[a] !== undefined ? u[a] : u[b])
-  const out = { windows: [] }
+  const out = { windows: [], pools: [] }
   const plan = field("userType", "user_type")
   if (typeof plan === "string") out.plan = plan
   const until = when(field("expiresAt", "expires_at"))
@@ -1632,7 +1632,9 @@ function parseUsage(env) {
     if (b === null || typeof b !== "object" || Array.isArray(b)) return
     if (![b.total, b.cap, b.used, b.remaining].every(num) || !str(b.name) || !str(b.unit)) return
     const total = b.total ?? b.cap
-    if (total == null || total <= 0 || (b.used == null && b.remaining == null)) return
+    if (!finite(total) || total <= 0 || (b.used == null && b.remaining == null)) return
+    if (b.used != null && (!finite(b.used) || b.used < 0)) return
+    if (b.remaining != null && !finite(b.remaining)) return
     const usedRaw = finite(b.used) ? b.used : null
     const remRaw = finite(b.remaining) ? b.remaining : null
     const used = usedRaw != null ? Math.max(0, usedRaw) : total - (remRaw ?? total)
@@ -1660,7 +1662,7 @@ function parseUsage(env) {
     const expiresAt = when(b.expiresAt)
     if (expiresAt) pool.expiresAt = expiresAt
     if (typeof b.available === "boolean") pool.available = b.available
-    ;(out.pools ??= []).push(pool)
+    out.pools.push(pool)
   }
   add(field("userQuota", "user_quota"), "Credits", "subscription")
   add(field("addOnQuota", "add_on_quota"), "Add-on credits", "addon")

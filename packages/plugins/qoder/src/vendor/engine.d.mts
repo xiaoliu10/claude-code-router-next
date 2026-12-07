@@ -61,7 +61,7 @@ export interface QoderUsagePool {
 export interface QoderUsageResult {
   windows: Array<{ name: string; used: number; display: string }>;
   /** Absolute amounts mirroring windows, for clients that render balances
-   *  instead of percentages. Present only when at least one pool parsed. */
+   *  instead of percentages. An empty array is authoritative (no valid pools). */
   pools?: QoderUsagePool[];
   plan?: string;
   until?: string;

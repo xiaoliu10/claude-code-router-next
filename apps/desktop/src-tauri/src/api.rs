@@ -555,6 +555,32 @@ pub(crate) mod mock {
             delay: Duration,
             revision: Option<&str>,
         ) -> Self {
+            Self::serve(
+                replies
+                    .into_iter()
+                    .map(|(code, body)| (None, code, body))
+                    .collect(),
+                delay,
+                revision,
+            )
+        }
+
+        pub(crate) fn routed(replies: Vec<(&str, u16, String)>) -> Self {
+            Self::serve(
+                replies
+                    .into_iter()
+                    .map(|(route, code, body)| (Some(route.to_owned()), code, body))
+                    .collect(),
+                Duration::ZERO,
+                None,
+            )
+        }
+
+        fn serve(
+            mut replies: Vec<(Option<String>, u16, String)>,
+            delay: Duration,
+            revision: Option<&str>,
+        ) -> Self {
             let revision_header = revision.map_or(String::new(), |revision| {
                 format!("X-CCR-Config-Revision: {revision}\r\n")
             });
@@ -564,7 +590,7 @@ pub(crate) mod mock {
             let requests = Arc::new(Mutex::new(Vec::new()));
             let recorded = requests.clone();
             let worker = thread::spawn(move || {
-                for (status, body) in replies {
+                for _ in 0..replies.len() {
                     let deadline = std::time::Instant::now() + MOCK_TIMEOUT;
                     let mut socket = loop {
                         match listener.accept() {
@@ -622,10 +648,14 @@ pub(crate) mod mock {
                             }
                         }
                     }
-                    recorded
-                        .lock()
-                        .unwrap()
-                        .push(String::from_utf8(bytes).unwrap());
+                    let request = String::from_utf8(bytes).unwrap();
+                    let line = request.lines().next().unwrap();
+                    let index = replies
+                        .iter()
+                        .position(|(route, _, _)| route.as_ref().is_none_or(|route| line == route))
+                        .unwrap_or_else(|| panic!("unexpected mock route: {line}"));
+                    let (_, status, body) = replies.remove(index);
+                    recorded.lock().unwrap().push(request);
                     thread::sleep(delay);
                     let redirect = if status == 302 {
                         format!(

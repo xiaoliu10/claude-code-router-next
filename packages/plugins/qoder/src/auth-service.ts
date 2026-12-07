@@ -28,9 +28,9 @@ export interface QoderServiceOptions {
   /** Test seam for scheduler jitter. */
   rand?: () => number;
 }
-const POOL_KINDS = new Set(["subscription", "addon", "shared", "dedicated"])
+const POOL_KINDS = new Set(["subscription", "addon", "shared", "dedicated"]);
 export interface QoderUsagePool { kind: "subscription" | "addon" | "shared" | "dedicated"; name: string; used: number; total: number; remaining: number; unit: string; expiresAt?: string; available?: boolean }
-export interface QoderUsageSnapshot { known: boolean; stale: boolean; observedAt?: number;
+export interface QoderUsageSnapshot { known: boolean; stale: boolean; observedAt?: number; connectionId?: string;
   windows: Array<{ name: string; used: number; display: string }>; pools?: QoderUsagePool[]; plan?: string; until?: string; coolingUntil?: number }
 
 const REFRESH_LEAD_MS = 5 * 60_000; // matches the engine's REFRESH_LEAD: refresh before a request
@@ -103,6 +103,8 @@ export class QoderAuthService {
   private queue: Promise<unknown> = Promise.resolve();
   private persistChain: Promise<void> = Promise.resolve();
   private generation = 0;
+  // Random per service/connection; never derived from credentials or identity.
+  private connectionId = randomBytes(16).toString("hex");
   private disconnecting = false;
   private expired = false;
   private lastError?: string;
@@ -274,6 +276,8 @@ export class QoderAuthService {
       await this.persist(next);
       try { await this.updateConfig(next); }
       catch (e) { await rm(this.file, { force: true }); this.saved = undefined; throw e; }
+      this.connectionId = randomBytes(16).toString("hex");
+      this.usage = undefined;
       this.expired = false; this.lastError = undefined; this.coolingUntil = 0;
       this.autoCheckin.scheduleAutoCheckin();
       return { success: true };
@@ -402,9 +406,11 @@ export class QoderAuthService {
   async getUsage(): Promise<QoderUsageSnapshot> {
     await this.load();
     if (!this.saved || this.disconnecting) throw qoderError("qoder_not_connected", 409);
-    const snapshot = (): QoderUsageSnapshot => this.usage
-      ? { ...this.usage, stale: Date.now() - this.usage.observedAt > USAGE_CACHE_MS, coolingUntil: this.coolingUntil || undefined }
-      : { known: false, stale: false, windows: [], coolingUntil: this.coolingUntil || undefined };
+    const generation = this.generation;
+    const connectionId = this.connectionId;
+    const snapshot = (): QoderUsageSnapshot => this.usage && !this.expired && !this.disconnecting && generation === this.generation
+      ? { ...this.usage, connectionId, stale: Date.now() - this.usage.observedAt >= USAGE_CACHE_MS, coolingUntil: this.coolingUntil || undefined }
+      : { known: false, stale: false, windows: [], pools: [], connectionId, coolingUntil: this.coolingUntil || undefined };
     if (this.usage && Date.now() - this.usage.observedAt < USAGE_CACHE_MS) return snapshot();
     if (this.usageJob) return this.usageJob;
     this.usageJob = (async () => {
@@ -412,16 +418,16 @@ export class QoderAuthService {
         const cred = await this.freshCredential();
         const result = await this.engine.usage(cred);
         // A malformed/missing quota body is not a validated success (grok parity).
-        if (!result || result.error || !Array.isArray(result.windows)) throw 0;
+        if (!result || result.error || !Array.isArray(result.windows) || this.disconnecting || generation !== this.generation) throw 0;
         this.noteUpstreamSuccess();
         this.usage = { known: true, stale: false, observedAt: Date.now(), windows: result.windows,
           pools: Array.isArray(result.pools)
-            ? result.pools.slice(0, 64).filter(p => p && POOL_KINDS.has(p.kind) && typeof p.name === "string" && p.name.length > 0 && p.name.length <= 200
+            ? result.pools.slice(0, 64).filter(p => p && POOL_KINDS.has(p.kind) && field(p.name, 200)
               && Number.isFinite(p.used) && Number.isFinite(p.total) && Number.isFinite(p.remaining)
               && p.total > 0 && p.used >= 0 && p.remaining >= 0 && p.remaining <= p.total
-              && (p.expiresAt === undefined || typeof p.expiresAt === "string")
+              && (p.expiresAt === undefined || (typeof p.expiresAt === "string" && Number.isFinite(Date.parse(p.expiresAt))))
               && (p.available === undefined || typeof p.available === "boolean")
-              && typeof p.unit === "string" && p.unit.length <= 32)
+              && field(p.unit, 32))
             : undefined,
           plan: result.plan, until: result.until };
       } catch { return snapshot(); }
@@ -457,7 +463,8 @@ export class QoderAuthService {
       hidden: saved!.hiddenModels.includes(m.key),
     }));
     return {
-      status: saved ? "connected" : "not_connected",
+      status: saved && !this.disconnecting ? "connected" : "not_connected",
+      ...(saved && !this.disconnecting ? { connectionId: this.connectionId } : {}),
       providerName: this.site.provider,
       account: saved ? maskEmail(saved.credential.email) ?? maskEmail(saved.credential.accountId) ?? undefined : undefined,
       models, modelCount: models.length,
