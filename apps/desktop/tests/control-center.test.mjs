@@ -403,9 +403,11 @@ test("usage: normalizeUsageSnapshot whitelists contract fields only", () => {
     { name: "all-known", requests: 4, successCount: 3, effectiveInputTokens: null, outputTokens: 50, covered: coverage },
     { name: "fraction", requests: 4, successCount: 4, effectiveInputTokens: null, outputTokens: 50, covered: { ...coverage, inputTokens: 1.5 } },
     { name: "missing-write", requests: 4, successCount: 4, effectiveInputTokens: null, outputTokens: 50, covered: { requests: 3, inputTokens: 200, outputTokens: 24, cacheReadTokens: 150 } },
+    { name: "fractional-success", requests: 4, successCount: 6.5, effectiveInputTokens: null, outputTokens: 50, covered: coverage },
   ] }).byProvider;
   assert.deepEqual(plain(covered[0].covered), { requests: 3, inputTokens: 200, outputTokens: 24, cacheReadTokens: 150, cacheWriteTokens: 7 });
-  for (const index of [1, 2, 3]) assert.equal(covered[index].covered, null);
+  for (const index of [1, 2, 3, 4]) assert.equal(covered[index].covered, null);
+  assert.equal(covered[4].successCount, null, "a fractional success total is not a usable denominator");
   assert.equal(JSON.stringify(covered).includes("sekret"), false, "coverage carries no foreign fields");
   assert.deepEqual(plain(Q.normalizeUsageSnapshot(null)).byProvider, [])
   // Older gateways without the optional TTFT/speed fields stay compatible.

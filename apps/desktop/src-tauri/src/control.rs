@@ -1145,24 +1145,29 @@ fn effective_input_counter(
 
 /// Partial coverage for a fail-closed bucket: only when the inclusive caliber
 /// is unknown AND strictly fewer than all successful requests are confirmable.
-/// Legacy gateways without the covered fields yield None, so behavior is
-/// unchanged for them.
+/// Every field must be a real u64 (mirrors the strict snapshot-level gate) and
+/// the covered subset must be internally consistent, so a malformed payload
+/// yields None instead of a truncated or impossible subset. Legacy gateways
+/// without the covered fields also yield None, leaving behavior unchanged.
 fn bucket_covered(value: &Value) -> Option<BucketCovered> {
     if !matches!(value.get("effectiveInputTokens"), Some(Value::Null)) {
         return None;
     }
-    let requests = counter(value, "coveredRequests");
-    let success = counter(value, "successCount");
+    let requests = value.get("coveredRequests")?.as_u64()?;
+    let success = value.get("successCount")?.as_u64()?;
     if requests == 0 || requests >= success {
         return None;
     }
-    Some(BucketCovered {
+    let covered = BucketCovered {
         requests,
-        input_tokens: counter(value, "coveredInputTokens"),
-        output_tokens: counter(value, "coveredOutputTokens"),
-        cache_read_tokens: counter(value, "coveredCacheReadTokens"),
-        cache_write_tokens: counter(value, "coveredCacheCreationTokens"),
-    })
+        input_tokens: value.get("coveredInputTokens")?.as_u64()?,
+        output_tokens: value.get("coveredOutputTokens")?.as_u64()?,
+        cache_read_tokens: value.get("coveredCacheReadTokens")?.as_u64()?,
+        cache_write_tokens: value.get("coveredCacheCreationTokens")?.as_u64()?,
+    };
+    // Cache reads are part of the inclusive input; a larger read count would
+    // produce a negative cache-miss input.
+    (covered.cache_read_tokens <= covered.input_tokens).then_some(covered)
 }
 
 /// Finite-only float metric: missing, non-numeric, or non-finite → None.
@@ -2074,6 +2079,26 @@ mod tests {
                 "legacyNoFields": {
                     "count": 1, "effectiveInputTokens": null, "inputTokens": 5, "outputTokens": 1,
                     "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0
+                },
+                "missingWrite": {
+                    "count": 2, "successCount": 2, "coveredRequests": 1,
+                    "coveredInputTokens": 8, "coveredOutputTokens": 4, "coveredCacheReadTokens": 2,
+                    "effectiveInputTokens": null, "historicalInputTokens": null,
+                    "inputTokens": 9, "outputTokens": 5, "cacheReadInputTokens": 3, "cacheCreationInputTokens": 1
+                },
+                "readExceedsInput": {
+                    "count": 2, "successCount": 2, "coveredRequests": 1,
+                    "coveredInputTokens": 2, "coveredOutputTokens": 4, "coveredCacheReadTokens": 9,
+                    "coveredCacheCreationTokens": 0,
+                    "effectiveInputTokens": null, "historicalInputTokens": null,
+                    "inputTokens": 9, "outputTokens": 5, "cacheReadInputTokens": 3, "cacheCreationInputTokens": 1
+                },
+                "fractional": {
+                    "count": 2, "successCount": 2, "coveredRequests": 1.5,
+                    "coveredInputTokens": 8, "coveredOutputTokens": 4, "coveredCacheReadTokens": 2,
+                    "coveredCacheCreationTokens": 1,
+                    "effectiveInputTokens": null, "historicalInputTokens": null,
+                    "inputTokens": 9, "outputTokens": 5, "cacheReadInputTokens": 3, "cacheCreationInputTokens": 1
                 }
             },
             "byModel": {}, "byDay": {}, "byScenario": {}, "byFamily": {}, "byClient": {}
@@ -2087,10 +2112,15 @@ mod tests {
             (covered.requests, covered.input_tokens, covered.output_tokens, covered.cache_read_tokens, covered.cache_write_tokens),
             (4, 8, 4, 2, 1)
         );
-        // Fully-covered, all-unknown and legacy (no covered fields) buckets stay bare.
+        // Fully-covered, all-unknown, legacy (no covered fields) and malformed
+        // subsets stay bare: no truncated counters, no missing field, no
+        // negative cache-miss input.
         assert!(get("complete").covered.is_none());
         assert!(get("allUnknown").covered.is_none());
         assert!(get("legacyNoFields").covered.is_none());
+        assert!(get("missingWrite").covered.is_none());
+        assert!(get("readExceedsInput").covered.is_none());
+        assert!(get("fractional").covered.is_none());
         assert_eq!(get("legacyNoFields").success_count, 0);
     }
 

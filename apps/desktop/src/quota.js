@@ -888,7 +888,9 @@
 
   function usageRow(x) {
     var o = x && typeof x === 'object' ? x : {};
-    var successCount = toNum(o.successCount);
+    // A fractional or negative denominator would round in the coverage title,
+    // so only a safe non-negative integer counts as a known success total.
+    var successCount = Number.isSafeInteger(o.successCount) && o.successCount >= 0 ? o.successCount : null;
     var c = o.covered && typeof o.covered === 'object' ? o.covered : null;
     // Mirror the snapshot-level gating: per-bucket coverage is only meaningful
     // for a strict subset of the bucket's successful requests, and every
@@ -3315,7 +3317,7 @@
       body.appendChild(usageTable('按提供方', ['提供方'].concat(tokenHeaders), u.byProvider.map(tokenRow), 1));
       body.appendChild(usageTable('按日期', ['日期'].concat(tokenHeaders), u.byDay.map(tokenRow), 1));
       if (u.byModel.concat(u.byProvider, u.byDay).some(partialRowTokens)) {
-        body.appendChild(noteEl('带 * 的行输入口径部分未知：各列仅统计口径可确认的成功请求子集，覆盖数见该行悬停提示。'));
+        body.appendChild(noteEl('带 * 的行输入口径部分未知：各 token 列仅统计口径可确认的成功请求子集（请求列仍为该桶全部请求），覆盖数见该行悬停提示。'));
       }
       renderRecords(recordsCtrl ? recordsCtrl.state() : null);
     }
