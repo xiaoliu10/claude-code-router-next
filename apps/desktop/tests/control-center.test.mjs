@@ -389,12 +389,24 @@ test("usage: normalizeUsageSnapshot whitelists contract fields only", () => {
     period: "7d", totalRequests: 10, successCount: 8, errorCount: 2,
     inputTokens: 100, outputTokens: 50, effectiveInputTokens: 111, cacheReadTokens: 5, cacheWriteTokens: 6, estimatedCount: 1,
     avgTtftMs: 812, avgTokensPerSecond: 33.4,
-    byModel: [{ name: "model-a", requests: 10, inputTokens: 100, outputTokens: 50, effectiveInputTokens: 111, cacheReadTokens: 5, cacheWriteTokens: 6 }],
-    byProvider: [{ name: "a", requests: 10, inputTokens: 100, outputTokens: 50, effectiveInputTokens: 100, cacheReadTokens: null, cacheWriteTokens: null }],
-    byDay: [{ name: "2026-11-17", requests: 10, inputTokens: 100, outputTokens: 50, effectiveInputTokens: 100, cacheReadTokens: null, cacheWriteTokens: null }],
+    byModel: [{ name: "model-a", requests: 10, successCount: null, covered: null, inputTokens: 100, outputTokens: 50, effectiveInputTokens: 111, cacheReadTokens: 5, cacheWriteTokens: 6 }],
+    byProvider: [{ name: "a", requests: 10, successCount: null, covered: null, inputTokens: 100, outputTokens: 50, effectiveInputTokens: 100, cacheReadTokens: null, cacheWriteTokens: null }],
+    byDay: [{ name: "2026-11-17", requests: 10, successCount: null, covered: null, inputTokens: 100, outputTokens: 50, effectiveInputTokens: 100, cacheReadTokens: null, cacheWriteTokens: null }],
     updatedAt: 123,
   })
   assert.equal(JSON.stringify(u).includes("cost"), false, "no fabricated cost fields")
+  // Per-bucket coverage passes through only as a strict, fully-integer subset of
+  // the bucket's successful requests; anything else is dropped like a foreign field.
+  const coverage = { requests: 3, inputTokens: 200, outputTokens: 24, cacheReadTokens: 150, cacheWriteTokens: 7, secret: "sekret" };
+  const covered = Q.normalizeUsageSnapshot({ period: "7d", byProvider: [
+    { name: "ok", requests: 4, successCount: 4, effectiveInputTokens: null, outputTokens: 50, covered: coverage },
+    { name: "all-known", requests: 4, successCount: 3, effectiveInputTokens: null, outputTokens: 50, covered: coverage },
+    { name: "fraction", requests: 4, successCount: 4, effectiveInputTokens: null, outputTokens: 50, covered: { ...coverage, inputTokens: 1.5 } },
+    { name: "missing-write", requests: 4, successCount: 4, effectiveInputTokens: null, outputTokens: 50, covered: { requests: 3, inputTokens: 200, outputTokens: 24, cacheReadTokens: 150 } },
+  ] }).byProvider;
+  assert.deepEqual(plain(covered[0].covered), { requests: 3, inputTokens: 200, outputTokens: 24, cacheReadTokens: 150, cacheWriteTokens: 7 });
+  for (const index of [1, 2, 3]) assert.equal(covered[index].covered, null);
+  assert.equal(JSON.stringify(covered).includes("sekret"), false, "coverage carries no foreign fields");
   assert.deepEqual(plain(Q.normalizeUsageSnapshot(null)).byProvider, [])
   // Older gateways without the optional TTFT/speed fields stay compatible.
   const legacy = Q.normalizeUsageSnapshot({ period: "today", totalRequests: 1 })

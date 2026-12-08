@@ -125,6 +125,12 @@ describe("SQL usage summary", () => {
 
     expect(summary.byModel.m1).toEqual({
       count: 3,
+      successCount: 3,
+      coveredRequests: 3,
+      coveredInputTokens: 635,
+      coveredOutputTokens: 90,
+      coveredCacheReadTokens: 30,
+      coveredCacheCreationTokens: 5,
       inputTokens: 600,
       effectiveInputTokens: 635,
       historicalInputTokens: 635,
@@ -279,10 +285,34 @@ describe("inclusive input SQL aggregation", () => {
     // Any unconfirmable successful row nulls the whole filtered total ...
     expect(summary.totalEffectiveInputTokens).toBeNull();
     expect(summary.byProvider[provider].effectiveInputTokens).toBeNull();
+    // Per-bucket coverage lets consumers render the confirmable subset while
+    // the fail-closed total stays null.
+    expect(summary.byProvider[provider]).toMatchObject({
+      count: 2, successCount: 2, coveredRequests: 1, coveredInputTokens: 5,
+      coveredOutputTokens: 0, coveredCacheReadTokens: 0, coveredCacheCreationTokens: 0,
+    });
+    expect(summary.byModel["m-confirmable"]).toMatchObject({ successCount: 1, coveredRequests: 1, coveredInputTokens: 5 });
+    expect(summary.byModel["m-ambiguous"]).toMatchObject({ successCount: 1, coveredRequests: 0, coveredInputTokens: 0 });
     // ... and only the buckets that actually contain it; sibling buckets still sum.
     expect(summary.byModel["m-ambiguous"].effectiveInputTokens).toBeNull();
     expect(summary.byModel["m-confirmable"].effectiveInputTokens).toBe(5);
     expect(querySummary().totalEffectiveInputTokens).toBeNull();
+  });
+
+  it("reports per-bucket covered subsets without weakening fail-closed totals", () => {
+    const provider = "covered-subset";
+    append(makeRecord({ id: "known", provider, model: "known", inputTokens: 2, cacheReadInputTokens: 100, cacheCreationInputTokens: 8, effectiveInputTokens: 110, outputTokens: 4 }));
+    append(makeRecord({ id: "unknown", provider, model: "unknown", inputTokens: 3, cacheReadInputTokens: 60, cacheCreationInputTokens: 7, effectiveInputTokens: null, outputTokens: 5 }));
+    append(makeRecord({ id: "failed", provider, status: "error", inputTokens: 999, effectiveInputTokens: null }));
+    const { summary } = query({ provider });
+    expect(summary.totalEffectiveInputTokens).toBeNull();
+    expect(summary.byProvider[provider]).toMatchObject({
+      count: 3, successCount: 2, coveredRequests: 1, coveredInputTokens: 110,
+      coveredOutputTokens: 4, coveredCacheReadTokens: 100, coveredCacheCreationTokens: 8,
+      effectiveInputTokens: null,
+    });
+    expect(summary.byModel.known).toMatchObject({ successCount: 1, coveredRequests: 1 });
+    expect(summary.byModel.unknown).toMatchObject({ successCount: 1, coveredRequests: 0 });
   });
 
   it("recovers mixed historical inputs row by row and propagates unrecoverable successes", () => {
