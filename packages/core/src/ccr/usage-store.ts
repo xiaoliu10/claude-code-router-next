@@ -535,6 +535,12 @@ const HISTORICAL_INPUT_SUM_SQL = `
 `;
 const SUMMARY_BUCKET_AGGREGATES = `
   COUNT(*) AS count,
+  COALESCE(SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END), 0) AS successCount,
+  COUNT(CASE WHEN status = 'success' THEN effective_input_tokens END) AS coveredRequests,
+  COALESCE(SUM(CASE WHEN status = 'success' THEN effective_input_tokens END), 0) AS coveredInputTokens,
+  COALESCE(SUM(CASE WHEN status = 'success' AND effective_input_tokens IS NOT NULL THEN output_tokens END), 0) AS coveredOutputTokens,
+  COALESCE(SUM(CASE WHEN status = 'success' AND effective_input_tokens IS NOT NULL THEN cache_read_input_tokens END), 0) AS coveredCacheReadTokens,
+  COALESCE(SUM(CASE WHEN status = 'success' AND effective_input_tokens IS NOT NULL THEN cache_creation_input_tokens END), 0) AS coveredCacheCreationTokens,
   ${EFFECTIVE_INPUT_SUM_SQL} AS effectiveInputTokens,
   ${HISTORICAL_INPUT_SUM_SQL} AS historicalInputTokens,
   COALESCE(SUM(CASE WHEN status = 'success' THEN input_tokens ELSE 0 END), 0) AS inputTokens,
@@ -547,6 +553,15 @@ type SummaryBucket = {
   historicalInputTokens: number | null;
   effectiveInputTokens: number | null;
   count: number;
+  /** Successful requests in this bucket (the denominator for partial coverage). */
+  successCount: number;
+  /** Successful requests whose inclusive input is confirmable. Additive; the
+   *  fail-closed effectiveInputTokens above is unchanged, so consumers opt in. */
+  coveredRequests: number;
+  coveredInputTokens: number;
+  coveredOutputTokens: number;
+  coveredCacheReadTokens: number;
+  coveredCacheCreationTokens: number;
   inputTokens: number;
   outputTokens: number;
   cacheReadInputTokens: number;
@@ -585,6 +600,12 @@ function readSummaryBuckets(
     if (row.key == null) continue;
     map[String(row.key)] = {
       count: row.count,
+      successCount: row.successCount,
+      coveredRequests: row.coveredRequests,
+      coveredInputTokens: row.coveredInputTokens,
+      coveredOutputTokens: row.coveredOutputTokens,
+      coveredCacheReadTokens: row.coveredCacheReadTokens,
+      coveredCacheCreationTokens: row.coveredCacheCreationTokens,
       historicalInputTokens: row.historicalInputTokens,
       effectiveInputTokens: row.effectiveInputTokens,
       inputTokens: row.inputTokens,

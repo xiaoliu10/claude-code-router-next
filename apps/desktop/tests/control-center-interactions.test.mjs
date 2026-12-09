@@ -393,6 +393,41 @@ test('interaction: mixed weekly usage shows matched inputs, outputs and reads wi
   assert.equal(value('输出 tokens'), '75');
 });
 
+test('interaction: fail-closed provider rows render the covered subset with a marker and note', async () => {
+  const partial = { name: 'partial-provider', requests: 4, successCount: 4, inputTokens: 132600, effectiveInputTokens: null,
+    outputTokens: 328845, cacheReadTokens: 60921448, cacheWriteTokens: 4332978,
+    covered: { requests: 3, inputTokens: 65257902, outputTokens: 300000, cacheReadTokens: 60000000, cacheWriteTokens: 4000000 } };
+  const unknown = { name: 'unknown-provider', requests: 1, successCount: 1, inputTokens: 100, effectiveInputTokens: null, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 };
+  const known = { name: 'known-provider', requests: 2, successCount: 2, inputTokens: 10, effectiveInputTokens: 110, outputTokens: 20, cacheReadTokens: 100, cacheWriteTokens: 0 };
+  const h = harness({ usage_snapshot: () => ({ successCount: 7, effectiveInputTokens: null, inputTokens: 132710, outputTokens: 328870,
+    cacheReadTokens: 60921448, cacheWriteTokens: 4332978,
+    covered: { estimated: false, requests: 3, inputTokens: 65257902, outputTokens: 300000, cacheReadTokens: 60000000 },
+    byModel: [], byProvider: [partial, unknown, known], byDay: [], updatedAt: 1 }) });
+  await openUsage(h);
+  const body = h.id('usage-body');
+  const providers = body.querySelectorAll('.usage-card').find(n => n.textContent.includes('按提供方'));
+  const rows = providers.querySelectorAll('tbody')[0].children;
+  // Partial row: covered miss = 65,257,902 − 60,000,000 = 5,257,902; total = 65,557,902.
+  assert.equal(rows[0].children[0].textContent, 'partial-provider *');
+  assert.equal(rows[0].children[2].textContent, '5.26M *');
+  assert.match(rows[0].children[2].title, /5,257,902/);
+  assert.match(rows[0].children[2].title, /部分覆盖 3 \/ 4/);
+  assert.equal(rows[0].children.at(-1).textContent, '65.56M *');
+  assert.match(rows[0].children.at(-1).title, /65,557,902（部分覆盖 3 \/ 4/);
+  assert.equal(rows[0].children[3].textContent, '300K *');
+  assert.equal(rows[0].children[4].textContent, '60M *');
+  assert.equal(rows[0].children[5].textContent, '4M *');
+  // Unknown-caliber row WITHOUT coverage info stays fully unavailable.
+  assert.equal(rows[1].children[2].textContent, '—');
+  assert.equal(rows[1].children.at(-1).textContent, '—');
+  // Fully-known row renders exactly as before, without a marker.
+  assert.equal(rows[2].children[0].textContent, 'known-provider');
+  assert.equal(rows[2].children[2].textContent, '10');
+  assert.equal(rows[2].children.at(-1).textContent, '130');
+  assert.doesNotMatch(rows[2].children.at(-1).textContent, /\*/);
+  assert.match(body.textContent, /带 \* 的行输入口径部分未知/);
+});
+
 test('interaction: exact and recovered historical totals take precedence over partial coverage', async () => {
   for (const historicalInputEstimate of [false, true]) {
     const h = harness({ usage_snapshot: () => ({ successCount: 9, estimatedCount: 1,

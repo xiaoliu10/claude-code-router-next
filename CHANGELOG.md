@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [2.3.2454] - 2026-12-09
+
+### English
+
+- Qoder plugin 0.3.9 self-heals an expired access-token latch: before refusing a request it attempts one throttled (30 s), single-flighted PAT re-exchange, so a single upstream 401 no longer locks the provider until reconnect or restart. A successful exchange clears the latch, a refused PAT or transient upstream error is surfaced honestly instead of being overwritten with a generic 401, and the 429 cooling gate is unchanged.
+- CCR Desktop 0.1.17 names the exact routing target and reason when a routing save fails — unknown provider, disabled provider, model not listed, or invalid format — instead of the generic "Routing choice is no longer available". Names are truncated and control characters sanitized, and these diagnostics are no longer mislabelled as a stale-revision conflict.
+- Desktop usage tables now render a marked partial figure instead of a dash when only some successful records in a bucket have a confirmed input caliber: the covered subset is shown with a ` *` marker, a per-cell hover note (covered n of N successful requests) and a table footnote. Fully-known buckets render byte-identically, buckets without coverage still show a dash, fail-closed totals are unchanged, and the web UI is unaffected.
+- CCR Desktop 0.1.17 rebuilds the bundled runtime with these fixes.
+
+### 中文
+
+- Qoder 插件 0.3.9 支持访问令牌锁存过期自愈：拒绝请求前会做一次限速（30 秒）、单飞的 PAT 重交换，单次上游 401 不再把供应商锁死到重连或重启。交换成功即清除锁存；PAT 被拒或上游临时故障会如实上抛，不再被泛化为 401；429 冷却门控不变。
+- CCR Desktop 0.1.17 在路由保存失败时给出具体目标与原因——未知供应商、供应商已停用、模型未列出或格式非法——不再是笼统的「路由选项已失效」。名称做截断与控制字符净化，这类诊断不再被误标为「版本过期」冲突。
+- 桌面用量表在某个桶仅部分成功记录口径可确认时，显示带标记的部分数值而非破折号：可确认子集以 ` *` 标记渲染，每格悬停注明「部分覆盖 n / N 次成功请求」并附表下注释。口径完整的桶渲染字节不变，无覆盖信息的桶仍显示破折号；fail-closed 总量口径不变，网页端不受影响。
+- CCR Desktop 0.1.17 同步重建内嵌 runtime 携带上述修复。
+
 ## [2.3.2453] - 2026-12-07
 
 ### English

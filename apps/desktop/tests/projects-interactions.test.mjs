@@ -111,6 +111,43 @@ test('projects interaction: failed save retains draft; late save cannot select a
   select(h, 'a'); assert.match(h.id('projects-msg').textContent, /操作失败/); assert.equal(byLabel(h, '默认 目标').value, 'alpha,two');
 });
 
+test('projects interaction: routing-target diagnostics pass through, even with stale keywords in the target name', async () => {
+  // The control service emits fixed-shape diagnostics that echo the target.
+  // They must reach the banner verbatim and must NOT be classified as a
+  // concurrency-stale error when the echoed name contains stale/revision/修改.
+  const cases = [
+    'Routing choice "beta,three" is no longer available: provider "beta" is disabled. Enable it or pick another target.',
+    'Routing choice "stale-provider,x" is no longer available: provider "stale-provider" is not configured.',
+    'Routing choice "alpha,revision-2" is no longer available: provider "alpha" does not list model "revision-2" in its current models.',
+    'Routing choice "alpha,修改版" is no longer available: provider "alpha" does not list model "修改版" in its current models.',
+  ];
+  for (const message of cases) {
+    let rejectSave;
+    const { h } = await start({ projects_save: () => new Promise((_, reject) => { rejectSave = reject; }) });
+    toggle(h, '使用全局路由', false); type(h, '默认 目标', 'alpha,two'); button(h, '保存项目路由').click(); await flush();
+    rejectSave(new Error(message)); await flush();
+    const banner = h.id('projects-msg').textContent;
+    assert.ok(banner.includes(message), `diagnostic must pass through verbatim: ${banner}`);
+    assert.doesNotMatch(banner, /项目配置已被其他程序修改/, 'must not be mislabeled as concurrency-stale');
+    assert.doesNotMatch(banner, /操作失败，请检查服务状态/, 'must not fall back to the generic banner');
+    assert.equal(byLabel(h, '默认 目标').value, 'alpha,two', 'draft retained');
+  }
+  // A genuine stale error still maps to the stale message; other failures keep
+  // the safe generic banner (no upstream detail leaks).
+  for (const [message, expected] of [
+    ['Project draft is stale; refresh the panel and retry', /项目配置已被其他程序修改/],
+    ['private upstream error', /操作失败，请检查服务状态/],
+    ['xx Routing choice "a,b" is no longer available: lookalike', /操作失败，请检查服务状态/],
+  ]) {
+    let rejectSave;
+    const { h } = await start({ projects_save: () => new Promise((_, reject) => { rejectSave = reject; }) });
+    toggle(h, '使用全局路由', false); type(h, '默认 目标', 'alpha,two'); button(h, '保存项目路由').click(); await flush();
+    rejectSave(new Error(message)); await flush();
+    assert.match(h.id('projects-msg').textContent, expected);
+    assert.doesNotMatch(h.id('projects-msg').textContent, /private upstream/);
+  }
+});
+
 test('external web takeover changes appear on focus, tab re-entry and refresh all', async () => {
   const { h, state } = await start();
   const pi = () => byLabel(h, 'Pi').checked;

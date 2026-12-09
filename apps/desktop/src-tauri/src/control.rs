@@ -8,7 +8,7 @@
 //! writers still require server-side concurrency support for atomic protection.
 
 mod historical_usage;
-use crate::api::AdminClient;
+use crate::api::{AdminClient, TargetCatalog};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
@@ -50,7 +50,6 @@ const MAX_USAGE_ERROR_MESSAGE_CHARS: usize = 500;
 // sanitized to method, path, and status; validation failures use these.
 const ERR_OFFLINE: &str = "Gateway connection is unavailable";
 const ERR_STALE: &str = "Routing draft is stale; refresh the panel and retry";
-const ERR_TARGET_UNAVAILABLE: &str = "Routing choice is no longer available";
 const ERR_SCOPE: &str = "Unknown routing scope";
 const ERR_FIELD: &str = "Unknown routing field";
 const ERR_ALIAS_INVALID: &str = "Invalid model alias name";
@@ -97,11 +96,28 @@ pub struct RoutingSnapshot {
 
 #[derive(Serialize, Clone, PartialEq, Debug)]
 #[serde(rename_all = "camelCase")]
+pub struct BucketCovered {
+    pub requests: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+}
+
+#[derive(Serialize, Clone, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct UsageBucket {
     pub name: String,
     pub requests: u64,
+    pub success_count: u64,
     pub input_tokens: u64,
     pub effective_input_tokens: Option<u64>,
+    /// Per-bucket partial coverage: present only when the bucket's inclusive
+    /// caliber is unknown AND a strict subset of its successful requests has a
+    /// confirmable caliber. Consumers may then render the covered subset with
+    /// an explicit annotation instead of a bare unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub covered: Option<BucketCovered>,
     pub output_tokens: u64,
     pub cache_read_tokens: u64,
     pub cache_write_tokens: u64,
@@ -816,18 +832,6 @@ fn normalized_fallback(change: &RoutingChange) -> Option<Vec<String>> {
     })
 }
 
-fn available_targets(config: &Value) -> HashSet<String> {
-    crate::api::providers(config)
-        .iter()
-        .flat_map(|provider| {
-            provider
-                .models
-                .iter()
-                .map(move |model| format!("{},{}", provider.name, model))
-        })
-        .collect()
-}
-
 pub(crate) fn valid_alias(alias: &str) -> bool {
     let alias = alias.trim();
     !alias.is_empty()
@@ -862,12 +866,12 @@ fn apply_change(
     let field = change.field.trim();
     let target = normalize_target(&change.target);
     let fallback = normalized_fallback(change);
-    let available = available_targets(config);
+    let catalog = TargetCatalog::from_config(config);
     let check = |value: &str| -> Result<(), String> {
-        if available.contains(value) {
+        if catalog.contains(value) {
             Ok(())
         } else {
-            Err(ERR_TARGET_UNAVAILABLE.into())
+            Err(catalog.unavailable_error(value))
         }
     };
     if let Some(entries) = &fallback {
@@ -1126,6 +1130,33 @@ fn effective_input_counter(
     }
 }
 
+/// Partial coverage for a fail-closed bucket: only when the inclusive caliber
+/// is unknown AND strictly fewer than all successful requests are confirmable.
+/// Every field must be a real u64 (mirrors the strict snapshot-level gate) and
+/// the covered subset must be internally consistent, so a malformed payload
+/// yields None instead of a truncated or impossible subset. Legacy gateways
+/// without the covered fields also yield None, leaving behavior unchanged.
+fn bucket_covered(value: &Value) -> Option<BucketCovered> {
+    if !matches!(value.get("effectiveInputTokens"), Some(Value::Null)) {
+        return None;
+    }
+    let requests = value.get("coveredRequests")?.as_u64()?;
+    let success = value.get("successCount")?.as_u64()?;
+    if requests == 0 || requests >= success {
+        return None;
+    }
+    let covered = BucketCovered {
+        requests,
+        input_tokens: value.get("coveredInputTokens")?.as_u64()?,
+        output_tokens: value.get("coveredOutputTokens")?.as_u64()?,
+        cache_read_tokens: value.get("coveredCacheReadTokens")?.as_u64()?,
+        cache_write_tokens: value.get("coveredCacheCreationTokens")?.as_u64()?,
+    };
+    // Cache reads are part of the inclusive input; a larger read count would
+    // produce a negative cache-miss input.
+    (covered.cache_read_tokens <= covered.input_tokens).then_some(covered)
+}
+
 /// Finite-only float metric: missing, non-numeric, or non-finite → None.
 fn optional_metric(value: &Value, key: &str) -> Option<f64> {
     value
@@ -1143,6 +1174,7 @@ fn buckets(summary: &Value, key: &str, cap: usize, sort_desc: bool) -> Vec<Usage
         .map(|(name, value)| UsageBucket {
             name: name.clone(),
             requests: counter(value, "count"),
+            success_count: counter(value, "successCount"),
             input_tokens: counter(value, "inputTokens"),
             effective_input_tokens: effective_input_counter(
                 value,
@@ -1151,6 +1183,7 @@ fn buckets(summary: &Value, key: &str, cap: usize, sort_desc: bool) -> Vec<Usage
                 "cacheReadInputTokens",
                 "cacheCreationInputTokens",
             ),
+            covered: bucket_covered(value),
             output_tokens: counter(value, "outputTokens"),
             cache_read_tokens: counter(value, "cacheReadInputTokens"),
             cache_write_tokens: counter(value, "cacheCreationInputTokens"),
@@ -1685,10 +1718,10 @@ mod tests {
         let original = config();
         let revision = revision_of(&original);
         let valid = group_change(&revision, "opus", "default", "alpha,two");
-        for (other, expected) in [
+        for (other, expected_part) in [
             (
                 group_change(&revision, "sonnet", "think", "alpha,missing"),
-                ERR_TARGET_UNAVAILABLE,
+                "does not list model",
             ),
             (
                 group_change("stale", "sonnet", "think", "alpha,one"),
@@ -1697,12 +1730,13 @@ mod tests {
         ] {
             let mock = Mock::new(vec![response(original.clone())]);
             let service = ControlService::new(Some(mock.client()));
-            assert_eq!(
-                service
-                    .routing_save_groups(vec![valid.clone(), other])
-                    .await
-                    .unwrap_err(),
-                expected
+            let error = service
+                .routing_save_groups(vec![valid.clone(), other])
+                .await
+                .unwrap_err();
+            assert!(
+                error.contains(expected_part),
+                "expected {expected_part} in {error}"
             );
             assert_eq!(mock.finish().await.len(), 1);
         }
@@ -1787,7 +1821,15 @@ mod tests {
                 })
                 .await
                 .unwrap_err();
-            assert_eq!(error, ERR_TARGET_UNAVAILABLE);
+            assert!(error.starts_with("Routing choice \""), "{error}");
+            assert!(error.contains("is no longer available"), "{error}");
+            // The reason distinguishes a disabled provider from a missing model.
+            let expected_reason = if error.contains("beta,three") {
+                "is disabled"
+            } else {
+                "does not list model"
+            };
+            assert!(error.contains(expected_reason), "{error}");
             assert_eq!(mock.finish().await.len(), 1);
         }
 
@@ -1997,6 +2039,85 @@ mod tests {
         );
         assert_eq!(snapshot.filter_options.models.len(), MAX_MODEL_BUCKETS + 10);
         assert_eq!(snapshot.by_day.len(), MAX_DAY_BUCKETS);
+    }
+
+    #[test]
+    fn bucket_covered_only_for_partial_fail_closed_buckets() {
+        let summary = json!({
+            "totalRequests": 10, "successCount": 10, "errorCount": 0,
+            "totalInputTokens": 18, "totalOutputTokens": 8,
+            "totalCacheReadInputTokens": 3, "totalCacheCreationInputTokens": 1,
+            "totalEffectiveInputTokens": null,
+            "coveredRequests": 4, "coveredInputTokens": 8, "coveredOutputTokens": 4,
+            "coveredCacheReadTokens": 2, "coveredEstimatedCount": 0, "estimatedCount": 0,
+            "byProvider": {
+                "partial": {
+                    "count": 6, "successCount": 6,
+                    "coveredRequests": 4, "coveredInputTokens": 8, "coveredOutputTokens": 4,
+                    "coveredCacheReadTokens": 2, "coveredCacheCreationTokens": 1,
+                    "effectiveInputTokens": null, "historicalInputTokens": null,
+                    "inputTokens": 9, "outputTokens": 5, "cacheReadInputTokens": 3, "cacheCreationInputTokens": 1
+                },
+                "complete": {
+                    "count": 2, "successCount": 2,
+                    "coveredRequests": 2, "coveredInputTokens": 4, "coveredOutputTokens": 2,
+                    "coveredCacheReadTokens": 1, "coveredCacheCreationTokens": 0,
+                    "effectiveInputTokens": 4, "historicalInputTokens": 4,
+                    "inputTokens": 3, "outputTokens": 2, "cacheReadInputTokens": 1, "cacheCreationInputTokens": 0
+                },
+                "allUnknown": {
+                    "count": 1, "successCount": 1,
+                    "coveredRequests": 0, "coveredInputTokens": 0, "coveredOutputTokens": 0,
+                    "coveredCacheReadTokens": 0, "coveredCacheCreationTokens": 0,
+                    "effectiveInputTokens": null, "historicalInputTokens": null,
+                    "inputTokens": 5, "outputTokens": 1, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0
+                },
+                "legacyNoFields": {
+                    "count": 1, "effectiveInputTokens": null, "inputTokens": 5, "outputTokens": 1,
+                    "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0
+                },
+                "missingWrite": {
+                    "count": 2, "successCount": 2, "coveredRequests": 1,
+                    "coveredInputTokens": 8, "coveredOutputTokens": 4, "coveredCacheReadTokens": 2,
+                    "effectiveInputTokens": null, "historicalInputTokens": null,
+                    "inputTokens": 9, "outputTokens": 5, "cacheReadInputTokens": 3, "cacheCreationInputTokens": 1
+                },
+                "readExceedsInput": {
+                    "count": 2, "successCount": 2, "coveredRequests": 1,
+                    "coveredInputTokens": 2, "coveredOutputTokens": 4, "coveredCacheReadTokens": 9,
+                    "coveredCacheCreationTokens": 0,
+                    "effectiveInputTokens": null, "historicalInputTokens": null,
+                    "inputTokens": 9, "outputTokens": 5, "cacheReadInputTokens": 3, "cacheCreationInputTokens": 1
+                },
+                "fractional": {
+                    "count": 2, "successCount": 2, "coveredRequests": 1.5,
+                    "coveredInputTokens": 8, "coveredOutputTokens": 4, "coveredCacheReadTokens": 2,
+                    "coveredCacheCreationTokens": 1,
+                    "effectiveInputTokens": null, "historicalInputTokens": null,
+                    "inputTokens": 9, "outputTokens": 5, "cacheReadInputTokens": 3, "cacheCreationInputTokens": 1
+                }
+            },
+            "byModel": {}, "byDay": {}, "byScenario": {}, "byFamily": {}, "byClient": {}
+        });
+        let snapshot = usage_snapshot_from(&summary, "7d").unwrap();
+        let get = |name: &str| snapshot.by_provider.iter().find(|b| b.name == name).unwrap().clone();
+        let partial = get("partial");
+        assert_eq!(partial.success_count, 6);
+        let covered = partial.covered.expect("partial bucket must carry coverage");
+        assert_eq!(
+            (covered.requests, covered.input_tokens, covered.output_tokens, covered.cache_read_tokens, covered.cache_write_tokens),
+            (4, 8, 4, 2, 1)
+        );
+        // Fully-covered, all-unknown, legacy (no covered fields) and malformed
+        // subsets stay bare: no truncated counters, no missing field, no
+        // negative cache-miss input.
+        assert!(get("complete").covered.is_none());
+        assert!(get("allUnknown").covered.is_none());
+        assert!(get("legacyNoFields").covered.is_none());
+        assert!(get("missingWrite").covered.is_none());
+        assert!(get("readExceedsInput").covered.is_none());
+        assert!(get("fractional").covered.is_none());
+        assert_eq!(get("legacyNoFields").success_count, 0);
     }
 
     #[test]
