@@ -137,15 +137,23 @@ describe("QoderAuthService isolated PAT lifecycle", () => {
     expect(existsSync(f.file)).toBe(false);
   });
 
-  it("a PAT refused at refresh latches expired until a later refresh succeeds", async () => {
+  it("a PAT refused at refresh latches expired; ensureUsable self-heals with one throttled re-exchange", async () => {
     const f = make();
     await f.service.connectPAT(PAT);
-    f.engine.refresh.mockRejectedValueOnce(Object.assign(new Error("PAT refused"), { expired: true }));
+    const refused = Object.assign(new Error("PAT refused"), { expired: true });
+    f.engine.refresh.mockRejectedValueOnce(refused);
     await expect(f.service.forceTokenRefresh()).rejects.toMatchObject({ code: "qoder_reauth_required", statusCode: 401 });
     let status = await f.service.getStatus();
     expect(status.expired).toBe(true);
     expect(status.lastError).toBe("qoder_reauth_required");
+    // The next data-plane request gets exactly one self-heal re-exchange; while
+    // the PAT stays refused it still surfaces the canonical 401.
+    f.engine.refresh.mockRejectedValueOnce(refused);
+    await expect(f.service.ensureUsable()).rejects.toMatchObject({ code: "qoder_reauth_required", statusCode: 401 });
+    expect(f.engine.refresh).toHaveBeenCalledTimes(2);
+    // Throttled: an immediate retry must NOT hit the engine again.
     await expect(f.service.ensureUsable()).rejects.toMatchObject({ code: "qoder_reauth_required" });
+    expect(f.engine.refresh).toHaveBeenCalledTimes(2);
     // success evidence does NOT clear the expired latch (contract)
     f.service.noteUpstreamSuccess();
     expect((await f.service.getStatus()).expired).toBe(true);
@@ -154,6 +162,76 @@ describe("QoderAuthService isolated PAT lifecycle", () => {
     status = await f.service.getStatus();
     expect(status.expired).toBeUndefined();
     await f.service.ensureUsable();
+  });
+
+  it("self-heals an expired latch on the next ensureUsable without a manual reconnect", async () => {
+    const f = make();
+    await f.service.connectPAT(PAT);
+    // A single transient upstream 401 latches the account (the production incident).
+    await f.service.noteUpstreamError({ httpStatus: 401 });
+    expect((await f.service.getStatus()).expired).toBe(true);
+    // The next request re-exchanges the saved PAT (long-lived rotation) and
+    // clears the latch by itself.
+    f.engine.refresh.mockImplementationOnce(async (cred: QoderCredential) =>
+      ({ ...cred, access: "job-token-2", refresh: "refresh-2", expires: Date.now() + 3_600_000_000 }));
+    await f.service.ensureUsable();
+    expect(f.engine.refresh).toHaveBeenCalledTimes(1);
+    const status = await f.service.getStatus();
+    expect(status.expired).toBeUndefined();
+    expect(status.lastError).toBeUndefined();
+    // A healed, fresh account does not refresh again on the next call.
+    await f.service.ensureUsable();
+    expect(f.engine.refresh).toHaveBeenCalledTimes(1);
+    // And the data plane flows through with the rotated credential.
+    const controller = new AbortController();
+    await f.service.dispatch({ model: "claude-fast" }, controller.signal);
+    expect(f.engine.chat).toHaveBeenCalledTimes(1);
+    expect(f.engine.chat.mock.calls[0][0].access).toBe("job-token-2");
+  });
+
+  it("throttles re-heal attempts with the wall clock after a failed self-heal", async () => {
+    const f = make();
+    await f.service.connectPAT(PAT);
+    await f.service.noteUpstreamError({ httpStatus: 401 });
+    const t0 = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => t0);
+    try {
+      f.engine.refresh.mockRejectedValue(new Error("still down"));
+      await expect(f.service.ensureUsable()).rejects.toMatchObject({ code: "qoder_upstream_error", statusCode: 502 });
+      expect(f.engine.refresh).toHaveBeenCalledTimes(1);
+      // 29s later: still inside the heal window, no new engine call.
+      clock.mockImplementation(() => t0 + 29_000);
+      await expect(f.service.ensureUsable()).rejects.toMatchObject({ code: "qoder_reauth_required" });
+      expect(f.engine.refresh).toHaveBeenCalledTimes(1);
+      // 31s later: one more bounded attempt is allowed.
+      clock.mockImplementation(() => t0 + 31_000);
+      await expect(f.service.ensureUsable()).rejects.toMatchObject({ code: "qoder_upstream_error", statusCode: 502 });
+      expect(f.engine.refresh).toHaveBeenCalledTimes(2);
+    } finally { clock.mockRestore(); }
+  });
+
+  it("concurrent ensureUsable calls while expired share a single re-exchange", async () => {
+    const f = make();
+    await f.service.connectPAT(PAT);
+    await f.service.noteUpstreamError({ httpStatus: 401 });
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    f.engine.refresh.mockImplementationOnce(async () => {
+      await gate;
+      return credential({ access: "job-token-2" });
+    });
+    const pending = Promise.allSettled([
+      f.service.ensureUsable(), f.service.ensureUsable(), f.service.ensureUsable(),
+    ]);
+    // Releasing the gate after all three calls have started is safe: a promise
+    // resolved before it is awaited hands over its value on the next tick.
+    release();
+    const results = await pending;
+    for (const result of results) {
+      expect(result.status).toBe("fulfilled");
+    }
+    expect(f.engine.refresh).toHaveBeenCalledTimes(1);
+    expect((await f.service.getStatus()).expired).toBeUndefined();
   });
 
   it("a delayed rotation from a previous connection cannot overwrite a same-PAT reconnect", async () => {
