@@ -1176,8 +1176,18 @@ function rfc3986Encode(value: string): string {
  * window, so the campaign allowance was unusable. Honouring Cap keeps the
  * exhaustion probe, the displayed ceiling and the remaining amount consistent
  * with what upstream enforces, and a campaign ending simply lowers Cap again.
- * A missing/invalid Cap falls back to the nominal 100.
+ * A missing/invalid Cap falls back to the nominal 100, and an implausibly
+ * large Cap is bounded so exhaustion stays detectable.
+ *
+ * Evidence for Cap being the enforced ceiling: GetCodingPlanUsage observed
+ * 2026-12-09 (campaign active) reported Percent 104.268281 alongside Cap 130
+ * and RewardTotalPercent 30 while requests still succeeded, and Cap equalled
+ * 100 + RewardTotalPercent on all three windows. If a future deployment shows
+ * Volcengine 429s despite Cap > Percent, re-check this assumption.
  */
+/** Upper bound accepted for a campaign-raised ceiling percentage. */
+export const VOLCENGINE_MAX_CAP_PERCENT = 1000;
+
 function parseVolcengineCodingPlanUsage(payload: any): ProviderQuotaResult | null {
   if (!payload || typeof payload !== "object") return null;
 
@@ -1205,8 +1215,14 @@ function parseVolcengineCodingPlanUsage(payload: any): ProviderQuotaResult | nul
     // Only a finite cap above the nominal 100 is honoured: a smaller or
     // nonsensical value must never shrink the allowance below the nominal
     // plan, and a missing cap keeps the historical limit=100 behaviour.
+    // The upper bound guards the opposite direction: a garbage huge cap would
+    // make used >= limit unreachable and suppress genuine exhaustion for the
+    // rest of the window. Campaigns observed so far are small percentages
+    // (130, 115), so 1000 leaves ample headroom without disabling the probe.
     const reportedCap = parseOptionalNumber(window?.Cap);
-    const cap = reportedCap !== undefined && reportedCap > 100 ? reportedCap : 100;
+    const cap = reportedCap !== undefined && reportedCap > 100
+      ? Math.min(reportedCap, VOLCENGINE_MAX_CAP_PERCENT)
+      : 100;
 
     let resetIso: string | undefined;
     if (resetSeconds !== undefined) {

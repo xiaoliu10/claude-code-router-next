@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   getQuotaAdapter,
   volcengineSigV4Sign,
+  VOLCENGINE_MAX_CAP_PERCENT,
 } from "../services/quota-adapters";
 import type { LLMProvider } from "../types/llm";
 import { ProviderService } from "../services/provider";
@@ -525,6 +526,33 @@ describe("VolcengineCodingPlanQuotaAdapter window mapping", () => {
     const result = await adapter!.queryQuota(makeProvider(), 5000);
     expect(result!.limitDaily).toBe(130);
     expect(result!.usedDailyBalance).toBe(104);
+  });
+
+  it("bounds an implausibly large Cap so exhaustion stays detectable", async () => {
+    // A garbage huge cap would make used >= limit unreachable and suppress
+    // genuine exhaustion for the whole window, so it must be bounded.
+    for (const cap of [1e9, "1e3", "1,030"]) {
+      mockFetchJson(usagePayload([
+        { Level: "session", Percent: 104, ResetTimestamp: SESSION_RESET_SECONDS, Cap: cap },
+      ]));
+      const adapter = getQuotaAdapter(CODING_BASE_URL);
+      const result = await adapter!.queryQuota(makeProvider(), 5000);
+      expect(result!.limitDaily).toBe(VOLCENGINE_MAX_CAP_PERCENT);
+      // Still an over-100 ceiling, so a campaign window is not exhausted.
+      expect(result!.usedDailyBalance! >= result!.limitDaily!).toBe(false);
+    }
+    // At the bounded ceiling the exhaustion rule still fires.
+    mockFetchJson(usagePayload([
+      {
+        Level: "session",
+        Percent: VOLCENGINE_MAX_CAP_PERCENT,
+        ResetTimestamp: SESSION_RESET_SECONDS,
+        Cap: 1e9,
+      },
+    ]));
+    const adapter = getQuotaAdapter(CODING_BASE_URL);
+    const result = await adapter!.queryQuota(makeProvider(), 5000);
+    expect(result!.usedDailyBalance! >= result!.limitDaily!).toBe(true);
   });
 });
 
