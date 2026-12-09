@@ -93,6 +93,7 @@ npm install -g @wengine-ai/claude-code-router-next@latest && ccr restart
 
 | 版本 | 发布内容 |
 | --- | --- |
+| **v2.3.2455** | CCR 2.3.2455 与 CCR Desktop 0.1.18：火山 Coding Plan 奖励活动期间，配额适配器采用上游返回的 `Cap` 上限（如 130）而非写死 100，用量超过名义套餐 100% 时不再误触发 5 小时耗尽熔断；仅接受大于 100 的有限值并设上限护栏，活动结束自然恢复，其他供应商不变。 |
 | **v2.3.2454** | CCR 2.3.2454 与 CCR Desktop 0.1.17：Qoder 插件 0.3.9 在访问令牌锁存过期后自动做一次限速（30 秒）、单飞的 PAT 重交换，单次 401 不再锁死到重连/重启；路由保存失败时给出具体目标与原因（未知/已停用供应商、模型未列出、格式非法），不再泛化为「选项已失效」；用量表对仅部分记录口径可确认的桶显示带 * 的部分覆盖数值与悬停说明，替代整格破折号。 |
 | **v2.3.2453** | CCR 2.3.2453 与 CCR Desktop 0.1.16：修复 /v1/messages 与 /v1/responses 上显式 provider,model 请求被配置靠前的同名模型供应商劫持的问题——只有被点名供应商可规范化拼写，裸名与映射/项目/家族路由语义不变；桌面同步重建内嵌 runtime。 |
 | **v2.3.2452** | CCR Desktop 0.1.15 搭配 Qoder 插件 0.3.8，在额度页展示国际站和中国站的订阅、额外及专属模型积分，支持逐包显示余额和有效期。 |
@@ -102,7 +103,6 @@ npm install -g @wengine-ai/claude-code-router-next@latest && ccr restart
 | **v2.3.2448** | CCR 2.3.2448 与 Qoder 插件 0.3.7：Chat 请求遇 402（账户欠费）改为正常重试与回退，不再死锁在报错模型；Qoder 国际站卡片新增签到与自动签到；gemini-agy-acp 新增 Antigravity TOS 合规审计与防回归测试。 |
 | **v2.3.2447** | CCR 2.3.2447 和 Qoder 插件 0.3.6 将 Qoder 订阅卡片的模型显示改为上游展示名，不再只显示路由键。可见模型 chip 的悬停提示保留路由键，隐藏列表同时显示展示名与路由键，名称缺失或为空白时回退到路由键；隐藏与恢复操作仍使用稳定的路由键。 |
 | **v2.3.2446** | CCR 2.3.2446 和 Gemini OAuth 插件 1.0.15 为 Anthropic 工具结果与用户图片、Gemini inline/file 数据以及 OAuth 插件统一补齐缺失的图片 MIME 类型。Gemini 请求不再丢失 inlineData.mime_type，也不再生成 data:undefined 图片链接。网页控制台在配置已保存、但网关由 CCR Desktop 托管而无法通过网页重启时，改为显示警告并引导到桌面端重启，不再误报配置保存失败。 |
-| **v2.3.2445** | CCR Desktop 0.1.9 为控制中心的供应商卡片新增独立的启用/停用开关。切换只写入 `enabled` 字段并回读配置校验；托管（插件自管）供应商的开关保持禁用并提示到插件卡片管理；切换失败时开关回滚并在卡片上显示错误。 |
 
 > 仅保留最近 10 个版本，更早版本的发布摘要见 [CHANGELOG-archive.md](./CHANGELOG-archive.md)，完整详细变更记录见 [CHANGELOG.md](./CHANGELOG.md)。
 
