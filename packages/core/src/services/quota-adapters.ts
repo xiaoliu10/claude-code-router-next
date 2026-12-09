@@ -1157,16 +1157,37 @@ function rfc3986Encode(value: string): string {
  * Parse the GetCodingPlanUsage response into a ProviderQuotaResult.
  *
  * Confirmed response shape (ark-cli / cc-switch / CodexBar agree):
- *   Result: { Status?: string, QuotaUsage?: [
+ *   Result: { Status?: string, HasReward?: boolean, QuotaUsage?: [
  *     { Level: "session"|"weekly"|"monthly", Percent: number (used %),
+ *       Cap?: number (effective ceiling %), RewardTotalPercent?: number,
  *       ResetTimestamp: epoch seconds (-1/0 = no active window) } ] }
  *
  * Only percentages are available (no absolute counts), so each window maps to
- * limit=100 / used=Percent with no currency, which admin-routes classifies as
+ * limit=Cap / used=Percent with no currency, which admin-routes classifies as
  * a rateLimit quota. session fills the 5h slot, weekly the 7d slot, and
  * monthly the 30d slot. A reclaimed/unsubscribed
  * plan returns Status without QuotaUsage — that is "no data", not an error.
+ *
+ * Cap is the ceiling the plan actually enforces. A reward campaign raises it
+ * above the nominal 100 (observed live: Cap 130 with RewardTotalPercent 30 on
+ * session/weekly, Cap 115 on monthly), and Percent keeps counting past 100
+ * while requests still succeed. Hard-coding limit=100 therefore declared the
+ * window exhausted at 100% and force-opened the breaker for the rest of the
+ * window, so the campaign allowance was unusable. Honouring Cap keeps the
+ * exhaustion probe, the displayed ceiling and the remaining amount consistent
+ * with what upstream enforces, and a campaign ending simply lowers Cap again.
+ * A missing/invalid Cap falls back to the nominal 100, and an implausibly
+ * large Cap is bounded so exhaustion stays detectable.
+ *
+ * Evidence for Cap being the enforced ceiling: GetCodingPlanUsage observed
+ * 2026-12-09 (campaign active) reported Percent 104.268281 alongside Cap 130
+ * and RewardTotalPercent 30 while requests still succeeded, and Cap equalled
+ * 100 + RewardTotalPercent on all three windows. If a future deployment shows
+ * Volcengine 429s despite Cap > Percent, re-check this assumption.
  */
+/** Upper bound accepted for a campaign-raised ceiling percentage. */
+export const VOLCENGINE_MAX_CAP_PERCENT = 1000;
+
 function parseVolcengineCodingPlanUsage(payload: any): ProviderQuotaResult | null {
   if (!payload || typeof payload !== "object") return null;
 
@@ -1190,6 +1211,19 @@ function parseVolcengineCodingPlanUsage(payload: any): ProviderQuotaResult | nul
     // than displaying a zero usage.
     if (resetSeconds !== undefined && resetSeconds <= 0) continue;
 
+    // The enforced ceiling, which a reward campaign can raise above 100.
+    // Only a finite cap above the nominal 100 is honoured: a smaller or
+    // nonsensical value must never shrink the allowance below the nominal
+    // plan, and a missing cap keeps the historical limit=100 behaviour.
+    // The upper bound guards the opposite direction: a garbage huge cap would
+    // make used >= limit unreachable and suppress genuine exhaustion for the
+    // rest of the window. Campaigns observed so far are small percentages
+    // (130, 115), so 1000 leaves ample headroom without disabling the probe.
+    const reportedCap = parseOptionalNumber(window?.Cap);
+    const cap = reportedCap !== undefined && reportedCap > 100
+      ? Math.min(reportedCap, VOLCENGINE_MAX_CAP_PERCENT)
+      : 100;
+
     let resetIso: string | undefined;
     if (resetSeconds !== undefined) {
       const resetDate = new Date(resetSeconds * 1000);
@@ -1197,15 +1231,15 @@ function parseVolcengineCodingPlanUsage(payload: any): ProviderQuotaResult | nul
     }
 
     if (level === "session") {
-      result.limitDaily = 100;
+      result.limitDaily = cap;
       result.usedDailyBalance = percent;
       if (resetIso) result.resetTime = resetIso;
     } else if (level === "monthly") {
-      result.limitMonthly = 100;
+      result.limitMonthly = cap;
       result.usedMonthlyBalance = percent;
       if (resetIso) result.resetTimeMonthly = resetIso;
     } else {
-      result.totalBalance = 100;
+      result.totalBalance = cap;
       result.usedBalance = percent;
       if (resetIso) result.resetTime7d = resetIso;
     }
