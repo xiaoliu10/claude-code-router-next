@@ -432,6 +432,100 @@ describe("VolcengineCodingPlanQuotaAdapter window mapping", () => {
     const adapter = getQuotaAdapter(CODING_BASE_URL);
     expect(await adapter!.queryQuota(makeProvider(), 5000)).toBeNull();
   });
+
+  // A live reward campaign raises the enforced ceiling above the nominal 100
+  // and keeps counting Percent past 100 while requests still succeed. The
+  // adapter must report that ceiling, otherwise the exhaustion probe
+  // (used >= limit) force-opens the breaker at 100% and the allowance is
+  // unusable for the rest of the window.
+  it("honours the reward-campaign Cap so usage above 100% is not exhausted", async () => {
+    // Verbatim shape observed from GetCodingPlanUsage during a campaign.
+    mockFetchJson({
+      ResponseMetadata: { RequestId: "fake-request-id" },
+      Result: {
+        Status: "Running",
+        HasReward: true,
+        QuotaUsage: [
+          {
+            Level: "session",
+            Percent: 104.268281,
+            ResetTimestamp: SESSION_RESET_SECONDS,
+            Cap: 130,
+            RewardTotalPercent: 30,
+          },
+          {
+            Level: "weekly",
+            Percent: 53.56358826666666,
+            ResetTimestamp: WEEKLY_RESET_SECONDS,
+            Cap: 130,
+            RewardTotalPercent: 30,
+          },
+          {
+            Level: "monthly",
+            Percent: 94.92491536666667,
+            ResetTimestamp: 1766000000,
+            Cap: 114.99999999999999,
+            RewardTotalPercent: 15,
+          },
+        ],
+      },
+    });
+
+    const adapter = getQuotaAdapter(CODING_BASE_URL);
+    const result = await adapter!.queryQuota(makeProvider(), 5000);
+
+    expect(result).toEqual({
+      limitDaily: 130,
+      usedDailyBalance: 104.268281,
+      resetTime: SESSION_RESET_ISO,
+      totalBalance: 130,
+      usedBalance: 53.56358826666666,
+      resetTime7d: WEEKLY_RESET_ISO,
+      limitMonthly: 114.99999999999999,
+      usedMonthlyBalance: 94.92491536666667,
+      resetTimeMonthly: new Date(1766000000 * 1000).toISOString(),
+    });
+    // The probe's exhaustion rule is used >= limit on each window.
+    expect(result!.usedDailyBalance! >= result!.limitDaily!).toBe(false);
+    expect(result!.usedBalance! >= result!.totalBalance!).toBe(false);
+  });
+
+  it("still reports exhaustion once the raised Cap is actually reached", async () => {
+    mockFetchJson(usagePayload([
+      { Level: "session", Percent: 130, ResetTimestamp: SESSION_RESET_SECONDS, Cap: 130 },
+      { Level: "weekly", Percent: 131, ResetTimestamp: WEEKLY_RESET_SECONDS, Cap: 130 },
+    ]));
+    const adapter = getQuotaAdapter(CODING_BASE_URL);
+    const result = await adapter!.queryQuota(makeProvider(), 5000);
+    expect(result!.usedDailyBalance! >= result!.limitDaily!).toBe(true);
+    expect(result!.usedBalance! >= result!.totalBalance!).toBe(true);
+  });
+
+  it("falls back to the nominal 100 for a missing or non-raising Cap", async () => {
+    const adapter = getQuotaAdapter(CODING_BASE_URL);
+    // A campaign ending lowers Cap again; a sub-nominal or invalid Cap must
+    // never shrink the allowance below the nominal plan.
+    for (const cap of [undefined, 100, 80, 0, -5, null, NaN]) {
+      mockFetchJson(usagePayload([
+        { Level: "session", Percent: 42, ResetTimestamp: SESSION_RESET_SECONDS, Cap: cap },
+      ]));
+      const result = await adapter!.queryQuota(makeProvider(), 5000);
+      expect(result!.limitDaily).toBe(100);
+      expect(result!.usedDailyBalance).toBe(42);
+    }
+  });
+
+  it("accepts a numeric-string Cap through the shared number parser", async () => {
+    // parseOptionalNumber coerces numeric strings everywhere else in this
+    // module, so a stringified Cap is a real ceiling rather than a fallback.
+    mockFetchJson(usagePayload([
+      { Level: "session", Percent: 104, ResetTimestamp: SESSION_RESET_SECONDS, Cap: "130" },
+    ]));
+    const adapter = getQuotaAdapter(CODING_BASE_URL);
+    const result = await adapter!.queryQuota(makeProvider(), 5000);
+    expect(result!.limitDaily).toBe(130);
+    expect(result!.usedDailyBalance).toBe(104);
+  });
 });
 
 describe("VolcengineCodingPlanQuotaAdapter failure paths", () => {
