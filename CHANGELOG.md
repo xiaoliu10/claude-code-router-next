@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [2.3.2455] - 2026-12-09
+
+### English
+
+- CCR 2.3.2455 fixes Volcengine Coding Plan quota handling during reward campaigns. The quota adapter now honours the `Cap` ceiling reported by `GetCodingPlanUsage` (for example 130 with `RewardTotalPercent` 30) instead of a hard-coded 100, so usage above 100 % of the nominal plan no longer trips the 5-hour exhaustion breaker and parks the provider for the rest of the window while upstream is still serving. Only a finite `Cap` above 100 is honoured and it is bounded, so an implausible value cannot disable exhaustion detection, and a campaign ending lowers `Cap` back to 100 with no code or config change. Other percentage-quota providers are unchanged.
+- CCR Desktop 0.1.18 rebuilds the bundled runtime with this fix.
+
+### 中文
+
+- CCR 2.3.2455 修复火山 Coding Plan 在奖励活动期间的配额处理：配额适配器改为采用 `GetCodingPlanUsage` 返回的 `Cap` 上限（例如 130，对应 `RewardTotalPercent` 30），不再写死 100，用量超过名义套餐的 100% 时不再触发 5 小时耗尽熔断、在上游仍正常服务时把供应商停用整个窗口。仅接受大于 100 的有限 `Cap` 并设上限护栏，异常值不会让耗尽检测失效；活动结束后 `Cap` 回到 100 即自然恢复，无需改代码或配置。其他百分比配额供应商不受影响。
+- CCR Desktop 0.1.18 同步重建内嵌 runtime 携带此修复。
+
 ## [2.3.2454] - 2026-12-09
 
 ### English
