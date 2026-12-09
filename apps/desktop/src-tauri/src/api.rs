@@ -11,6 +11,128 @@ pub struct TrayProvider {
     pub models: Vec<String>,
 }
 
+/// Routing-target catalog with enough raw config to explain WHY a target is
+/// unavailable. Validation stays fail-closed (only enabled catalog entries are
+/// selectable); diagnostics additionally distinguish a disabled provider from a
+/// removed/renamed model or an unknown provider so the UI banner can name the
+/// exact stale choice instead of a generic message.
+pub(crate) struct TargetCatalog {
+    available: HashSet<String>,
+    /// Raw (name, models, enabled) entries in config order, including disabled
+    /// and duplicate-name providers that never enter the selectable set.
+    raw: Vec<(String, Vec<String>, bool)>,
+}
+
+const DETAIL_PART_MAX: usize = 80;
+
+fn bounded(value: &str) -> String {
+    // Diagnostics must stay single-line so the UI's anchored whitelist keeps
+    // matching: collapse control characters (newlines, tabs, BEL, …) to spaces
+    // before the length bound.
+    let cleaned: String = value
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.chars().count() > DETAIL_PART_MAX {
+        let head: String = trimmed.chars().take(DETAIL_PART_MAX).collect();
+        format!("{head}…")
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+impl TargetCatalog {
+    pub(crate) fn from_config(config: &Value) -> Self {
+        let enabled = providers(config);
+        let available = enabled
+            .iter()
+            .flat_map(|provider| {
+                provider
+                    .models
+                    .iter()
+                    .map(move |model| format!("{},{}", provider.name, model))
+            })
+            .collect();
+        let key = provider_list_key(config);
+        let raw = config
+            .get(key)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry
+                    .get("name")
+                    .and_then(Value::as_str)?
+                    .trim()
+                    .to_owned();
+                if name.is_empty() {
+                    return None;
+                }
+                let is_enabled = matches!(entry.get("enabled"), None | Some(Value::Bool(true)));
+                let models = entry
+                    .get("models")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect();
+                Some((name, models, is_enabled))
+            })
+            .collect();
+        Self { available, raw }
+    }
+
+    pub(crate) fn contains(&self, target: &str) -> bool {
+        self.available.contains(target)
+    }
+
+    /// Fixed-shape, secret-free explanation for a rejected target. Names are
+    /// user-owned config values (never upstream bodies) and length-bounded.
+    pub(crate) fn unavailable_error(&self, target: &str) -> String {
+        let head = format!(
+            "Routing choice \"{}\" is no longer available",
+            bounded(target)
+        );
+        let Some((provider, model)) = target.split_once(',') else {
+            return format!("{head}: invalid provider,model format.");
+        };
+        let provider = provider.trim();
+        let model = model.trim();
+        let matches: Vec<&(String, Vec<String>, bool)> =
+            self.raw.iter().filter(|(name, _, _)| name == provider).collect();
+        if matches.is_empty() {
+            return format!("{head}: provider \"{}\" is not configured.", bounded(provider));
+        }
+        // Prefer the entry providers() actually selected: the first enabled
+        // entry with non-empty models. A disabled duplicate shadowed by an
+        // enabled one must not be reported as "disabled — enable it".
+        let entry = matches
+            .iter()
+            .copied()
+            .find(|(_, models, enabled)| *enabled && !models.is_empty())
+            .unwrap_or(matches[0]);
+        if !entry.2 {
+            return format!(
+                "{head}: provider \"{}\" is disabled. Enable it or pick another target.",
+                bounded(provider)
+            );
+        }
+        if entry.1.iter().any(|candidate| candidate == model) {
+            // Listed by the provider but absent from the selectable catalog
+            // (e.g. a duplicate provider name shadowed by an earlier entry).
+            format!("{head}: the target is not exposed by the active provider entry.")
+        } else {
+            format!(
+                "{head}: provider \"{}\" does not list model \"{}\" in its current models.",
+                bounded(provider),
+                bounded(model)
+            )
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Hash)]
 pub struct TraySnapshot {
     pub providers: Vec<TrayProvider>,

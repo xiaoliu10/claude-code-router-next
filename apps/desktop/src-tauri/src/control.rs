@@ -8,7 +8,7 @@
 //! writers still require server-side concurrency support for atomic protection.
 
 mod historical_usage;
-use crate::api::AdminClient;
+use crate::api::{AdminClient, TargetCatalog};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
@@ -50,7 +50,6 @@ const MAX_USAGE_ERROR_MESSAGE_CHARS: usize = 500;
 // sanitized to method, path, and status; validation failures use these.
 const ERR_OFFLINE: &str = "Gateway connection is unavailable";
 const ERR_STALE: &str = "Routing draft is stale; refresh the panel and retry";
-const ERR_TARGET_UNAVAILABLE: &str = "Routing choice is no longer available";
 const ERR_SCOPE: &str = "Unknown routing scope";
 const ERR_FIELD: &str = "Unknown routing field";
 const ERR_ALIAS_INVALID: &str = "Invalid model alias name";
@@ -816,18 +815,6 @@ fn normalized_fallback(change: &RoutingChange) -> Option<Vec<String>> {
     })
 }
 
-fn available_targets(config: &Value) -> HashSet<String> {
-    crate::api::providers(config)
-        .iter()
-        .flat_map(|provider| {
-            provider
-                .models
-                .iter()
-                .map(move |model| format!("{},{}", provider.name, model))
-        })
-        .collect()
-}
-
 pub(crate) fn valid_alias(alias: &str) -> bool {
     let alias = alias.trim();
     !alias.is_empty()
@@ -862,12 +849,12 @@ fn apply_change(
     let field = change.field.trim();
     let target = normalize_target(&change.target);
     let fallback = normalized_fallback(change);
-    let available = available_targets(config);
+    let catalog = TargetCatalog::from_config(config);
     let check = |value: &str| -> Result<(), String> {
-        if available.contains(value) {
+        if catalog.contains(value) {
             Ok(())
         } else {
-            Err(ERR_TARGET_UNAVAILABLE.into())
+            Err(catalog.unavailable_error(value))
         }
     };
     if let Some(entries) = &fallback {
@@ -1685,10 +1672,10 @@ mod tests {
         let original = config();
         let revision = revision_of(&original);
         let valid = group_change(&revision, "opus", "default", "alpha,two");
-        for (other, expected) in [
+        for (other, expected_part) in [
             (
                 group_change(&revision, "sonnet", "think", "alpha,missing"),
-                ERR_TARGET_UNAVAILABLE,
+                "does not list model",
             ),
             (
                 group_change("stale", "sonnet", "think", "alpha,one"),
@@ -1697,12 +1684,13 @@ mod tests {
         ] {
             let mock = Mock::new(vec![response(original.clone())]);
             let service = ControlService::new(Some(mock.client()));
-            assert_eq!(
-                service
-                    .routing_save_groups(vec![valid.clone(), other])
-                    .await
-                    .unwrap_err(),
-                expected
+            let error = service
+                .routing_save_groups(vec![valid.clone(), other])
+                .await
+                .unwrap_err();
+            assert!(
+                error.contains(expected_part),
+                "expected {expected_part} in {error}"
             );
             assert_eq!(mock.finish().await.len(), 1);
         }
@@ -1787,7 +1775,15 @@ mod tests {
                 })
                 .await
                 .unwrap_err();
-            assert_eq!(error, ERR_TARGET_UNAVAILABLE);
+            assert!(error.starts_with("Routing choice \""), "{error}");
+            assert!(error.contains("is no longer available"), "{error}");
+            // The reason distinguishes a disabled provider from a missing model.
+            let expected_reason = if error.contains("beta,three") {
+                "is disabled"
+            } else {
+                "does not list model"
+            };
+            assert!(error.contains(expected_reason), "{error}");
             assert_eq!(mock.finish().await.len(), 1);
         }
 
