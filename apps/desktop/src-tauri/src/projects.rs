@@ -12,7 +12,7 @@
 //! takeover sync, so a failed mutation may still have written config; fixed
 //! error messages ask for a refresh instead of claiming nothing was written.
 
-use crate::api::AdminClient;
+use crate::api::{AdminClient, TargetCatalog};
 use crate::control::{encode_query, revision_of, valid_alias, FAMILIES, SCENARIOS};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
@@ -34,7 +34,6 @@ const ERR_STALE: &str = "Project draft is stale; refresh the panel and retry";
 const ERR_PROJECTS_LIST: &str = "Project list is unavailable";
 const ERR_NOT_FOUND: &str = "Project is no longer configured; refresh the panel";
 const ERR_PATH_INVALID: &str = "A valid absolute project path is required";
-const ERR_TARGET_UNAVAILABLE: &str = "Routing choice is no longer available";
 const ERR_FIELD: &str = "Unknown project routing field";
 const ERR_ALIAS_INVALID: &str = "Invalid model alias name";
 const ERR_THRESHOLD: &str = "Context thresholds must be positive integers";
@@ -300,15 +299,12 @@ impl ProjectsService {
         if change.revision != project_revision(entry, &config) {
             return Err(ERR_STALE.into());
         }
+        let catalog = TargetCatalog::from_config(&config);
         let router = if change.use_global {
             // Follow-global stores an empty Router exactly.
             Map::new()
         } else {
-            apply_router(
-                &save_base(entry, &config),
-                &draft,
-                &available_targets(&config),
-            )?
+            apply_router(&save_base(entry, &config), &draft, &catalog)?
         };
         let expected_global = router.is_empty();
         let path = format!("/api/projects/{}", encode_query(&change.id));
@@ -749,23 +745,11 @@ fn normalize_router(mut draft: ProjectRouter) -> Result<ProjectRouter, String> {
 
 // ============================== Merge ==============================
 
-fn available_targets(config: &Value) -> HashSet<String> {
-    crate::api::providers(config)
-        .iter()
-        .flat_map(|provider| {
-            provider
-                .models
-                .iter()
-                .map(move |model| format!("{},{}", provider.name, model))
-        })
-        .collect()
-}
-
-fn check_target(target: &str, available: &HashSet<String>) -> Result<(), String> {
-    if available.contains(target) {
+fn check_target(target: &str, catalog: &TargetCatalog) -> Result<(), String> {
+    if catalog.contains(target) {
         Ok(())
     } else {
-        Err(ERR_TARGET_UNAVAILABLE.into())
+        Err(catalog.unavailable_error(target))
     }
 }
 
@@ -813,7 +797,7 @@ fn save_base(entry: &Value, config: &Value) -> Map<String, Value> {
 fn merge_fallback(
     base: Option<&Value>,
     submitted: Option<&FallbackMap>,
-    available: &HashSet<String>,
+    catalog: &TargetCatalog,
 ) -> Result<Option<Value>, String> {
     let base_map = base.and_then(Value::as_object);
     let mut merged = base_map.cloned().unwrap_or_default();
@@ -832,7 +816,7 @@ fn merge_fallback(
                 .collect();
             for target in entries {
                 if !previous.contains(&target.as_str()) {
-                    check_target(target, available)?;
+                    check_target(target, catalog)?;
                 }
             }
             merged.insert(scenario.clone(), json!(entries));
@@ -850,7 +834,7 @@ fn merge_fallback(
 fn merge_models(
     base: Option<&Value>,
     submitted: Option<&BTreeMap<String, String>>,
-    available: &HashSet<String>,
+    catalog: &TargetCatalog,
 ) -> Result<Option<Value>, String> {
     let Some(models) = submitted else {
         return Ok(None);
@@ -858,7 +842,7 @@ fn merge_models(
     let mut merged = Map::new();
     for (alias, target) in models {
         if !unchanged_target(base.and_then(|base| base.get(alias)), target) {
-            check_target(target, available)?;
+            check_target(target, catalog)?;
         }
         merged.insert(alias.clone(), Value::String(target.clone()));
     }
@@ -872,14 +856,14 @@ fn merge_models(
 fn merge_family(
     base: Option<&Value>,
     draft: &ProjectFamily,
-    available: &HashSet<String>,
+    catalog: &TargetCatalog,
 ) -> Result<Map<String, Value>, String> {
     let base_map = base.and_then(Value::as_object);
     let mut merged = base_map.cloned().unwrap_or_default();
     for (name, value) in draft.scenario_targets() {
         if let Some(target) = value {
             if !unchanged_target(base_map.and_then(|map| map.get(name)), target) {
-                check_target(target, available)?;
+                check_target(target, catalog)?;
             }
         }
         set_or_remove(&mut merged, name, value.clone().map(Value::String));
@@ -902,7 +886,7 @@ fn merge_family(
     let fallback = merge_fallback(
         base_map.and_then(|map| map.get("fallback")),
         draft.fallback.as_ref(),
-        available,
+        catalog,
     )?;
     set_or_remove(&mut merged, "fallback", fallback);
     Ok(merged)
@@ -913,7 +897,7 @@ fn merge_family(
 fn merge_families(
     base: Option<&Value>,
     submitted: Option<&BTreeMap<String, ProjectFamily>>,
-    available: &HashSet<String>,
+    catalog: &TargetCatalog,
 ) -> Result<Option<Value>, String> {
     let base_map = base.and_then(Value::as_object);
     let mut merged = base_map.cloned().unwrap_or_default();
@@ -922,7 +906,7 @@ fn merge_families(
     }
     if let Some(families) = submitted {
         for (name, draft) in families {
-            let family = merge_family(base_map.and_then(|map| map.get(name)), draft, available)?;
+            let family = merge_family(base_map.and_then(|map| map.get(name)), draft, catalog)?;
             merged.insert(name.clone(), Value::Object(family));
         }
     }
@@ -940,13 +924,13 @@ fn merge_families(
 fn apply_router(
     base: &Map<String, Value>,
     draft: &ProjectRouter,
-    available: &HashSet<String>,
+    catalog: &TargetCatalog,
 ) -> Result<Map<String, Value>, String> {
     let mut merged = base.clone();
     for (name, value) in draft.scenario_targets() {
         if let Some(target) = value {
             if !unchanged_target(base.get(name), target) {
-                check_target(target, available)?;
+                check_target(target, catalog)?;
             }
         }
         set_or_remove(&mut merged, name, value.clone().map(Value::String));
@@ -976,11 +960,11 @@ fn apply_router(
         "extendedContextThreshold",
         draft.extended_context_threshold.map(|value| json!(value)),
     );
-    let fallback = merge_fallback(base.get("fallback"), draft.fallback.as_ref(), available)?;
+    let fallback = merge_fallback(base.get("fallback"), draft.fallback.as_ref(), catalog)?;
     set_or_remove(&mut merged, "fallback", fallback);
-    let models = merge_models(base.get("models"), draft.models.as_ref(), available)?;
+    let models = merge_models(base.get("models"), draft.models.as_ref(), catalog)?;
     set_or_remove(&mut merged, "models", models);
-    let families = merge_families(base.get("families"), draft.families.as_ref(), available)?;
+    let families = merge_families(base.get("families"), draft.families.as_ref(), catalog)?;
     set_or_remove(&mut merged, "families", families);
     Ok(merged)
 }
@@ -1208,7 +1192,12 @@ mod tests {
     fn apply_router_removes_absent_supported_fields_and_keeps_unknown_siblings() {
         let entry = project_entry();
         let base = entry["Router"].as_object().unwrap().clone();
-        let merged = apply_router(&base, &ProjectRouter::default(), &HashSet::new()).unwrap();
+        let merged = apply_router(
+            &base,
+            &ProjectRouter::default(),
+            &TargetCatalog::from_config(&config()),
+        )
+        .unwrap();
         assert_eq!(merged.get("customRule"), base.get("customRule"));
         for key in [
             "default",
@@ -1242,7 +1231,12 @@ mod tests {
             )])),
             ..Default::default()
         };
-        let merged = apply_router(&base, &draft, &HashSet::new()).unwrap();
+        let merged = apply_router(
+            &base,
+            &draft,
+            &TargetCatalog::from_config(&config()),
+        )
+        .unwrap();
         // The family stays present; unknown siblings (incl. nested models) survive.
         assert_eq!(
             merged["families"]["opus"],
@@ -1524,28 +1518,97 @@ mod tests {
             .get_mut("default")
             .unwrap()
             .push("alpha,ghost".into());
-        for draft in [
-            changed_scenario,
-            changed_family,
-            changed_alias,
-            new_fallback_entry,
+        for (draft, expected_reason) in [
+            (changed_scenario, "is disabled"),
+            (changed_family, "does not list model"),
+            (changed_alias, "is disabled"),
+            (new_fallback_entry, "does not list model"),
         ] {
             let mock = Mock::new(vec![
                 response(cfg.clone()),
                 response(projects_response(vec![entry.clone()])),
             ]);
             let service = ProjectsService::new(Some(mock.client()));
-            assert_eq!(
-                service
-                    .save(change_for(&entry, &cfg, false, draft))
-                    .await
-                    .unwrap_err(),
-                ERR_TARGET_UNAVAILABLE
-            );
+            let error = service
+                .save(change_for(&entry, &cfg, false, draft))
+                .await
+                .unwrap_err();
+            assert!(error.starts_with("Routing choice \""), "{error}");
+            assert!(error.contains("is no longer available"), "{error}");
+            assert!(error.contains(expected_reason), "{error}");
             let requests = mock.finish().await;
             assert_eq!(requests.len(), 2);
             assert!(requests.iter().all(|request| request.starts_with("GET ")));
         }
+    }
+
+    #[test]
+    fn target_catalog_names_unknown_provider_and_disabled_provider() {
+        let catalog = TargetCatalog::from_config(&config());
+        assert!(catalog.contains("alpha,one"));
+        let disabled = catalog.unavailable_error("beta,three");
+        assert!(disabled.contains("provider \"beta\" is disabled"), "{disabled}");
+        let missing_model = catalog.unavailable_error("alpha,ghost");
+        assert!(
+            missing_model.contains("does not list model \"ghost\""),
+            "{missing_model}"
+        );
+        let unknown_provider = catalog.unavailable_error("gamma,one");
+        assert!(
+            unknown_provider.contains("provider \"gamma\" is not configured"),
+            "{unknown_provider}"
+        );
+        // Diagnostics never leak secret-ish interpolated values and stay bounded.
+        assert!(!disabled.contains("UPSTREAM"));
+        assert!(disabled.len() < 240);
+    }
+
+    #[test]
+    fn target_catalog_covers_format_active_entry_truncation_and_control_chars() {
+        // Invalid format (no comma) is its own branch.
+        let catalog = TargetCatalog::from_config(&config());
+        let malformed = catalog.unavailable_error("alphabetic");
+        assert!(malformed.contains("invalid provider,model format"), "{malformed}");
+        // A disabled duplicate shadowed by an enabled entry must NOT advise
+        // "enable it": the active entry simply does not list the model.
+        let dup = json!({
+            "Providers": [
+                {"name": "alpha", "models": ["one"], "enabled": false},
+                {"name": "alpha", "models": ["two"]}
+            ]
+        });
+        let dup_catalog = TargetCatalog::from_config(&dup);
+        assert!(dup_catalog.contains("alpha,two"));
+        let shadowed = dup_catalog.unavailable_error("alpha,one");
+        assert!(!shadowed.contains("is disabled"), "{shadowed}");
+        assert!(shadowed.contains("does not list model \"one\""), "{shadowed}");
+        // ccr_managed entries are excluded from the selectable set; the reason
+        // falls to the active-entry branch rather than a false "disabled".
+        let managed = json!({
+            "Providers": [
+                {"name": "ccr", "models": ["opus"], "ccr_managed": true}
+            ]
+        });
+        let managed_catalog = TargetCatalog::from_config(&managed);
+        assert!(!managed_catalog.contains("ccr,opus"));
+        let managed_reason = managed_catalog.unavailable_error("ccr,opus");
+        assert!(
+            managed_reason.contains("not exposed by the active provider entry"),
+            "{managed_reason}"
+        );
+        // Long names are truncated per part and control chars are collapsed so
+        // the diagnostic stays single-line for the UI whitelist.
+        let long_model = "m".repeat(300);
+        let long_cfg = json!({"Providers": [{"name": "alpha", "models": ["one"]}]});
+        let long_catalog = TargetCatalog::from_config(&long_cfg);
+        let truncated = long_catalog.unavailable_error(&format!("alpha,{long_model}"));
+        assert!(!truncated.contains(&long_model), "must truncate");
+        assert!(truncated.contains('…'), "{truncated}");
+        let control_cfg = json!({"Providers": [{"name": "alpha", "models": ["one"]}]});
+        let control_catalog = TargetCatalog::from_config(&control_cfg);
+        let sanitized = control_catalog.unavailable_error("alpha,one\ntwo\u{7}");
+        assert!(!sanitized.contains('\n'), "{sanitized}");
+        assert!(!sanitized.contains('\u{7}'), "{sanitized}");
     }
 
     #[tokio::test]

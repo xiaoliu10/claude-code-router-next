@@ -37,6 +37,11 @@ const REFRESH_LEAD_MS = 5 * 60_000; // matches the engine's REFRESH_LEAD: refres
 const USAGE_CACHE_MS = 60_000;
 const COOLDOWN_CAP_MS = 3_600_000; // grok parity: latched cooldown never exceeds one hour
 const DEFAULT_429_COOLDOWN_MS = 300_000;
+// Self-heal throttle for an expired latch: after a failed PAT re-exchange,
+// wait before trying again so a genuinely invalid PAT cannot turn every
+// request into an upstream call. A single transient 401 still heals on the
+// very next request (the first attempt is never throttled).
+const EXPIRED_REHEAL_COOLDOWN_MS = 30_000;
 const FILE_MAX_BYTES = 1_048_576;
 
 const field = (v: unknown, max: number): v is string =>
@@ -109,6 +114,11 @@ export class QoderAuthService {
   private expired = false;
   private lastError?: string;
   private coolingUntil = 0;
+  // Last self-heal attempt started from the expired branch of ensureUsable.
+  private lastReauthAttemptAt = 0;
+  // Synchronously-assigned single-flight guard so concurrent ensureUsable
+  // callers never start their own re-exchange races.
+  private reauthHeal?: Promise<void>;
   private usage?: QoderUsageSnapshot & { observedAt: number };
   private usageJob?: Promise<QoderUsageSnapshot>;
   private readonly autoCheckin: QoderAutoCheckin;
@@ -279,6 +289,7 @@ export class QoderAuthService {
       this.connectionId = randomBytes(16).toString("hex");
       this.usage = undefined;
       this.expired = false; this.lastError = undefined; this.coolingUntil = 0;
+      this.lastReauthAttemptAt = 0;
       this.autoCheckin.scheduleAutoCheckin();
       return { success: true };
     });
@@ -303,6 +314,7 @@ export class QoderAuthService {
         await this.mutate(current => ({ ...current, credential: c }), false);
         this.expired = false;
         this.lastError = undefined;
+        this.lastReauthAttemptAt = 0;
       } catch (error: any) {
         // Superseded by disconnect/generation: surface honestly, latch nothing.
         if (generation !== this.generation || this.disconnecting || !this.saved) throw qoderError("qoder_not_connected", 409);
@@ -322,11 +334,44 @@ export class QoderAuthService {
     })();
     return this.refresh;
   }
-  /** Circuit breaker BEFORE any refresh/network work (Gemini lesson, contract). */
+  /**
+   * Circuit breaker BEFORE any refresh/network work (Gemini lesson, contract).
+   * An expired latch gets exactly one bounded chance to self-heal: instead of
+   * refusing until a manual reconnect/restart, the next request attempts a PAT
+   * re-exchange (single-flighted via forceTokenRefresh). Attempts are throttled
+   * so a dead PAT cannot trigger an upstream call per request; a failed attempt
+   * leaves the honest latch in place and surfaces the refresh error (401 when
+   * the PAT was refused, 502 for transient infrastructure failures).
+   */
   async ensureUsable(): Promise<void> {
     await this.load();
     if (!this.saved || this.disconnecting) throw qoderError("qoder_not_connected", 409);
     if (this.coolingUntil > Date.now()) throw qoderError("qoder_rate_limited", 429);
+    if (!this.expired) return;
+    // Self-heal: one throttled, single-flighted PAT re-exchange instead of
+    // refusing until a manual reconnect/restart. The guard is assigned
+    // synchronously so concurrent callers ride the same attempt; an existing
+    // lead-window refresh is also allowed to heal the latch.
+    if (!this.reauthHeal && !this.refresh &&
+        Date.now() - this.lastReauthAttemptAt >= EXPIRED_REHEAL_COOLDOWN_MS) {
+      this.lastReauthAttemptAt = Date.now();
+      this.reauthHeal = this.forceTokenRefresh()
+        .finally(() => { this.reauthHeal = undefined; });
+    }
+    const attempt = this.reauthHeal ?? this.refresh;
+    if (attempt) {
+      try {
+        await attempt;
+      } catch (error) {
+        // An attempt was made and failed: surface its honest error (401 for a
+        // refused PAT, 502 for a transient infrastructure failure) instead of
+        // overwriting it with the generic breaker code.
+        if (!this.saved || this.disconnecting) throw qoderError("qoder_not_connected", 409);
+        throw error;
+      }
+    }
+    if (!this.saved || this.disconnecting) throw qoderError("qoder_not_connected", 409);
+    // Throttled window, or an attempt that resolved without clearing the latch.
     if (this.expired) throw qoderError("qoder_reauth_required", 401);
   }
   /** Credential with the engine's refresh lead applied; single-flight coalesces callers. */
@@ -492,6 +537,7 @@ export class QoderAuthService {
       this.autoCheckin.cancel();
       try { this.engine.dispose(); } catch { /* dispose never blocks teardown */ }
       this.usage = undefined; this.expired = false; this.lastError = undefined; this.coolingUntil = 0;
+      this.lastReauthAttemptAt = 0;
       this.disconnecting = false;
       return { success: true };
     });
