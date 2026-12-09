@@ -888,9 +888,25 @@
 
   function usageRow(x) {
     var o = x && typeof x === 'object' ? x : {};
+    // A fractional or negative denominator would round in the coverage title,
+    // so only a safe non-negative integer counts as a known success total.
+    var successCount = Number.isSafeInteger(o.successCount) && o.successCount >= 0 ? o.successCount : null;
+    var c = o.covered && typeof o.covered === 'object' ? o.covered : null;
+    // Mirror the snapshot-level gating: per-bucket coverage is only meaningful
+    // for a strict subset of the bucket's successful requests, and every
+    // covered counter must be a safe non-negative integer.
+    var covered = c && Number.isSafeInteger(c.requests) && c.requests > 0 && successCount != null && c.requests < successCount
+      && ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens'].every(function (key) {
+        return Number.isSafeInteger(c[key]) && c[key] >= 0;
+      })
+      ? { requests: c.requests, inputTokens: c.inputTokens, outputTokens: c.outputTokens,
+        cacheReadTokens: c.cacheReadTokens, cacheWriteTokens: c.cacheWriteTokens }
+      : null;
     return {
       name: toStr(o.name) || '—',
       requests: toNum(o.requests),
+      successCount: successCount,
+      covered: covered,
       inputTokens: toNum(o.inputTokens),
       effectiveInputTokens: inclusiveInputTokens(o),
       outputTokens: toNum(o.outputTokens),
@@ -1097,6 +1113,23 @@
     var input = inclusiveInputTokens(row);
     if (input === null || row.outputTokens === null) return null;
     return input + row.outputTokens;
+  }
+  // Partial coverage for a fail-closed bucket: the gateway reports per-bucket
+  // covered sums over the confirmable subset only. Returns null unless the row
+  // is fail-closed AND carries strict-subset coverage, so fully-known rows and
+  // legacy gateways render exactly as before. All returned columns describe
+  // the SAME covered subset, keeping the row internally consistent.
+  function partialRowTokens(row) {
+    if (!row || rowTotalTokens(row) !== null) return null;
+    var c = row.covered;
+    if (!c || typeof c !== 'object') return null;
+    var requests = toNum(c.requests), input = toNum(c.inputTokens), output = toNum(c.outputTokens);
+    var read = toNum(c.cacheReadTokens), write = toNum(c.cacheWriteTokens);
+    var success = toNum(row.successCount);
+    if (requests == null || input == null || output == null || read == null || success == null) return null;
+    if (requests <= 0 || requests >= success || read > input) return null;
+    return { requests: requests, success: success, miss: input - read, output: output,
+      read: read, write: write, total: input + output };
   }
 
   function topModelsByTotal(rows, limit) {
@@ -3263,19 +3296,29 @@
       }
       body.appendChild(buildModelChart(topModelsByTotal(u.byModel, 10)));
       function tokenRow(m) {
-        var rowTotal = rowTotalTokens(m);
-        var input = cacheMissInputTokens(m);
-        return [{ text: m.name }, { text: formatInt(m.requests) || '—' },
-          { text: formatCompact(input) || '—', title: formatInt(input) },
-          { text: formatCompact(m.outputTokens) || '—', title: formatInt(m.outputTokens) },
-          { text: formatCompact(m.cacheReadTokens) || '—', title: formatInt(m.cacheReadTokens) },
-          { text: formatCompact(m.cacheWriteTokens) || '—', title: formatInt(m.cacheWriteTokens) },
-          { text: formatCompact(rowTotal) || '—', title: formatInt(rowTotal) }];
+        var partial = partialRowTokens(m);
+        var rowTotal = partial ? partial.total : rowTotalTokens(m);
+        var input = partial ? partial.miss : cacheMissInputTokens(m);
+        var output = partial ? partial.output : m.outputTokens;
+        var read = partial ? partial.read : m.cacheReadTokens;
+        var write = partial ? partial.write : m.cacheWriteTokens;
+        var mark = partial ? ' *' : '';
+        var cov = partial
+          ? '（部分覆盖 ' + formatInt(partial.requests) + ' / ' + formatInt(partial.success) + ' 次成功请求，仅统计口径可确认的子集）'
+          : '';
+        function cell(value) {
+          return { text: value == null ? '—' : formatCompact(value) + mark, title: value == null ? null : formatInt(value) + cov };
+        }
+        return [{ text: m.name + mark }, { text: formatInt(m.requests) || '—' },
+          cell(input), cell(output), cell(read), cell(write), cell(rowTotal)];
       }
       var tokenHeaders = ['请求', '输入（未命中）', '输出', '缓存读', '缓存写', '总 tokens'];
       body.appendChild(usageTable('按模型', ['模型'].concat(tokenHeaders), u.byModel.map(tokenRow), 1));
       body.appendChild(usageTable('按提供方', ['提供方'].concat(tokenHeaders), u.byProvider.map(tokenRow), 1));
       body.appendChild(usageTable('按日期', ['日期'].concat(tokenHeaders), u.byDay.map(tokenRow), 1));
+      if (u.byModel.concat(u.byProvider, u.byDay).some(partialRowTokens)) {
+        body.appendChild(noteEl('带 * 的行输入口径部分未知：各 token 列仅统计口径可确认的成功请求子集（请求列仍为该桶全部请求），覆盖数见该行悬停提示。'));
+      }
       renderRecords(recordsCtrl ? recordsCtrl.state() : null);
     }
 
