@@ -52,6 +52,24 @@ test("mixed summaries use only matched request or date counters", () => {
     { total: 0, hitRate: null, estimated: false, requests: null, days: ["a"] });
 });
 
+test("a historical-recovered total is complete and must not inherit partial marking", () => {
+  // Live-reachable case (core usage-summary-sql.test.ts "recovers mixed
+  // historical inputs"): effective null, historical sum present, coverage
+  // 1/2. The tile shows the COMPLETE historical total, so the marker, the
+  // "(partial)" label and the covered-requests tooltip must all be absent —
+  // they describe the subset, which is not what is being displayed.
+  assert.equal(displayedSummaryTotal(
+    { inputTokens: 113, effectiveInputTokens: null, historicalInputTokens: 180, cacheReadInputTokens: 160, cacheCreationInputTokens: 15, outputTokens: 7 },
+    partialSummary({ successCount: 4, coveredRequests: 1, coveredInputTokens: 5, coveredOutputTokens: 2, coveredCacheReadTokens: 0, byDay: {} }),
+  ), 187);
+  // Only when the displayed number actually comes from the subset (no
+  // historical recovery) do the marker, label and tooltip apply.
+  assert.equal(displayedSummaryTotal(
+    { inputTokens: 113, effectiveInputTokens: null, historicalInputTokens: null, cacheReadInputTokens: 160, cacheCreationInputTokens: 15, outputTokens: 7 },
+    partialSummary({ successCount: 4, coveredRequests: 1, coveredInputTokens: 5, coveredOutputTokens: 2, coveredCacheReadTokens: 0, byDay: {} }),
+  ), 7);
+});
+
 test("the summary total falls back to the covered subset only when the window is unaccountable", () => {
   const unaccountable = { inputTokens: 113, effectiveInputTokens: null, historicalInputTokens: null, cacheReadInputTokens: 160, cacheCreationInputTokens: 15, outputTokens: 7 };
   const partial = partialSummary({

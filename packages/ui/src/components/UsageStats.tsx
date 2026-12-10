@@ -443,10 +443,15 @@ export function UsageStats() {
             const tokens = usageTokens(counts);
             const partial = tokens.total === null ? partialSummary(summary) : null;
             const displayedTotal = displayedSummaryTotal(counts, partial);
-            const displayedRate = partial ? partial.hitRate : tokens.hitRate;
-            const coverage = partial && (partial.requests !== null
-              ? t("usage.covered_requests", { count: partial.requests, total: summary.successCount })
-              : t("usage.covered_dates", { dates: partial.days.join(", ") }));
+            // "Partial" describes the SOURCE of the displayed number, not the
+            // window: a total recovered from the historical sums is complete,
+            // so it must not inherit the subset's marker, label or tooltip.
+            const totalIsPartial = displayedTotal !== null && tokens.total === null
+              && (summary.totalHistoricalInputTokens == null) && partial !== null;
+            const displayedRate = totalIsPartial ? partial!.hitRate : tokens.hitRate;
+            const coverage = totalIsPartial && (partial!.requests !== null
+              ? t("usage.covered_requests", { count: partial!.requests, total: summary.successCount })
+              : t("usage.covered_dates", { dates: partial!.days.join(", ") }));
             return (
               <div className="grid grid-cols-5 gap-2 mb-3">
               <div className="rounded-lg border bg-blue-50 p-2 text-center">
@@ -468,9 +473,9 @@ export function UsageStats() {
                 <div className="text-lg font-bold text-yellow-600">{formatTokens(summary.totalOutputTokens)}</div>
                 <div className="text-xs text-gray-500">{t("usage.total_output_tokens")}</div>
               </div>
-              <div className="rounded-lg border bg-indigo-50 p-2 text-center" title={partial ? coverage || undefined : undefined}>
-                <div className="text-lg font-bold text-indigo-600">{formatTokens(displayedTotal)}{partial ? " *" : ""}</div>
-                <div className="text-xs text-gray-500">{t(partial ? "usage.total_tokens_partial" : "usage.total_tokens")}</div>
+              <div className="rounded-lg border bg-indigo-50 p-2 text-center" title={totalIsPartial ? coverage || undefined : undefined}>
+                <div className="text-lg font-bold text-indigo-600">{formatTokens(displayedTotal)}{totalIsPartial ? " *" : ""}</div>
+                <div className="text-xs text-gray-500">{t(totalIsPartial ? "usage.total_tokens_partial" : "usage.total_tokens")}</div>
               </div>
               <div className="rounded-lg border bg-emerald-50 p-2 text-center">
                 <div className="text-lg font-bold text-emerald-600">{formatTokens(summary.totalCacheReadInputTokens || 0)}</div>
