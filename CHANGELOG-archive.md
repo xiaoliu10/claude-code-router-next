@@ -8,6 +8,7 @@ This document archives the older release summaries that fall outside the "latest
 
 | 版本 | 发布内容 |
 | --- | --- |
+| **v2.3.2446** | CCR 2.3.2446 和 Gemini OAuth 插件 1.0.15 为 Anthropic 工具结果与用户图片、Gemini inline/file 数据以及 OAuth 插件统一补齐缺失的图片 MIME 类型。Gemini 请求不再丢失 inlineData.mime_type，也不再生成 data:undefined 图片链接。网页控制台在配置已保存、但网关由 CCR Desktop 托管而无法通过网页重启时，改为显示警告并引导到桌面端重启，不再误报配置保存失败。 |
 | **v2.3.2445** | CCR Desktop 0.1.9 为控制中心的供应商卡片新增独立的启用/停用开关。切换只写入 `enabled` 字段并回读配置校验；托管（插件自管）供应商的开关保持禁用并提示到插件卡片管理；切换失败时开关回滚并在卡片上显示错误。 |
 | **v2.3.2444** | CCR Desktop 0.1.8 将网页控制台的 Deep Nebula 浅色主题应用到桌面控制中心、菜单栏弹窗和连接帮助页。用量图表使用蓝色柱条，高用量额度条保留红色提示，选中标签页的键盘焦点清晰可见。 |
 | **v2.3.2443** | CCR Desktop 0.1.7 新增 LiteLLM 按 key 预算与人民币支持。LiteLLM 中转供应商可配置为上报所设 API key 自身的预算与已用额度，而不再只有用户预算；额度显示币种可配置（人民币或美元），网页控制台与桌面控制中心的供应商额度卡片按所选币种以 ¥ / $ 显示。Windows x64 桌面客户端 0.1.7 提供从 0.1.6 升级的签名更新。 |
@@ -93,6 +94,7 @@ This document archives the older release summaries that fall outside the "latest
 
 | Version | Release Details |
 | --- | --- |
+| **v2.3.2446** | CCR 2.3.2446 and Gemini OAuth 1.0.15 normalize missing image MIME types across Anthropic tool-result and user images, Gemini inline/file data, and the OAuth plugin. Gemini requests no longer lose inlineData.mime_type or emit data:undefined image URLs. The web console now reports a successful configuration save followed by a Desktop-managed restart as a warning with instructions to restart from CCR Desktop, instead of a misleading save failure. |
 | **v2.3.2445** | CCR Desktop 0.1.9 adds a per-provider enable/disable switch to the control center's provider cards. Toggling writes only the `enabled` field and re-reads the configuration to verify, managed (plugin-owned) providers keep the switch disabled with a hint to manage them from the plugin card, and a failed toggle rolls the switch back with the error shown on the card. |
 | **v2.3.2444** | CCR Desktop 0.1.8 uses the web console’s Deep Nebula light theme in the control center, menu bar panel, and connection help. Usage charts use blue bars, quota meters stay red at high usage, and keyboard focus remains visible on the selected tab. |
 | **v2.3.2443** | CCR Desktop 0.1.7 adds LiteLLM per-key budget and CNY support. A LiteLLM relay provider can be configured to report the budget and spend of its own API key rather than only the user budget, and the quota display currency is configurable (CNY or USD), shown with the matching symbol on the provider quota cards in the web console and the desktop control center. Windows x64 Desktop 0.1.7 is available as a signed update to 0.1.6. |

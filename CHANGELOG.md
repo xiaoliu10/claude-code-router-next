@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [2.3.2456] - 2026-12-10
+
+### English
+
+- CCR 2.3.2456 fixes two web console stalls: an expired session (HTTP 401) no longer leaves the UI hanging forever on "Loading configuration" — the request now rejects and the existing login/error screens take over; the config read is also bounded by a 15-second timeout instead of waiting indefinitely on a stalled gateway. The login screen shows the proper "session expired" message for 401s instead of a dead-end "System Error" card.
+- The usage summary's Total Tokens tile no longer shows a permanent dash when only part of the window has accountable token accounting: it falls back to the confirmable covered-subset total, marked with " *" and a "(partial)" label plus a covered-requests tooltip. Marking follows the source of the displayed number — exact and historical-recovered totals stay unmarked — and the cache-hit-rate tile keeps showing the covered-subset rate with its coverage note whenever the subset stands in for the window.
+- CCR Desktop 0.1.19 rebuilds the bundled runtime with these fixes.
+
+### 中文
+
+- CCR 2.3.2456 修复网页控制台两处卡死：会话过期（HTTP 401）不再让界面永远停在「加载配置中」——请求改为正常拒绝，由既有登录/错误界面接管；配置读取增加 15 秒超时，网关停滞时不再无限等待。登录页对 401 显示正确的「会话过期」提示，不再落到无出路的「系统错误」卡片。
+- 用量汇总的「总 Token」格在窗口内仅部分记录口径可确认时不再永久显示破折号：回退显示可确认的覆盖子集总数，带 * 与「（部分）」标签及覆盖请求数悬停说明。标注跟随显示数字的来源——精确与历史恢复的完整总数不带标注；缓存命中率格在子集为窗口兜底时继续显示子集命中率并保留覆盖说明。
+- CCR Desktop 0.1.19 同步重建内嵌 runtime 携带上述修复。
+
 ## [2.3.2455] - 2026-12-09
 
 ### English
