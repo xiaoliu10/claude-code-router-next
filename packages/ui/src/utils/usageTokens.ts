@@ -42,6 +42,22 @@ export function displayedUsageTotal(row: UsageTokenCounts) {
   return isCount(historicalTotal) ? historicalTotal : null;
 }
 
+/**
+ * The summary card's total tile. A fully accountable window wins; otherwise
+ * the confirmable covered subset stands in, exactly like the desktop usage
+ * tables, so a single unknown-caliber record cannot blank the whole card.
+ * Callers must mark the value as partial (marker + label + coverage note):
+ * the number describes only the covered requests, never the raw input.
+ */
+export function displayedSummaryTotal(
+  row: UsageTokenCounts,
+  partial: ReturnType<typeof partialSummary>
+): number | null {
+  const exact = displayedUsageTotal(row);
+  if (exact !== null) return exact;
+  return partial ? partial.total : null;
+}
+
 // Legacy gateways only expose a normalized sum for fully accounted day buckets.
 // Use the same subset for output, cache reads and the hit-rate denominator.
 export function partialSummary(s: SummaryCoverage) {

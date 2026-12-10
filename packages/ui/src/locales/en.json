@@ -596,7 +596,8 @@
     "client_qwen_code": "Qwen Code",
     "client_opencode": "opencode",
     "client_api": "API",
-    "client_unknown": "Other"
+    "client_unknown": "Other",
+    "total_tokens_partial": "Total Tokens (partial)"
   },
   "geminiOauth": {
     "title": "Gemini (Antigravity) subscription",

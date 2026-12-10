@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { displayedUsageTotal, partialSummary, usageTokens } from "../src/utils/usageTokens.ts";
+import { displayedSummaryTotal, displayedUsageTotal, partialSummary, usageTokens } from "../src/utils/usageTokens.ts";
 
 const row = { inputTokens: 100, cacheReadInputTokens: 40, cacheCreationInputTokens: 60, outputTokens: 10 };
 
@@ -50,4 +50,21 @@ test("mixed summaries use only matched request or date counters", () => {
   assert.deepEqual(partialSummary({ ...s, estimatedCount: 1, byDay: { b: s.byDay["day-b"],
     a: { inputTokens: 0, effectiveInputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0 } } }),
     { total: 0, hitRate: null, estimated: false, requests: null, days: ["a"] });
+});
+
+test("the summary total falls back to the covered subset only when the window is unaccountable", () => {
+  const unaccountable = { inputTokens: 113, effectiveInputTokens: null, historicalInputTokens: null, cacheReadInputTokens: 160, cacheCreationInputTokens: 15, outputTokens: 7 };
+  const partial = partialSummary({
+    successCount: 4, coveredRequests: 3, coveredInputTokens: 500, coveredOutputTokens: 20, coveredCacheReadTokens: 300,
+    byDay: {},
+  });
+  assert.ok(partial);
+  // Exact accounting always wins over the subset.
+  assert.equal(displayedSummaryTotal({ ...unaccountable, effectiveInputTokens: 500 }, partial), 507);
+  assert.equal(displayedSummaryTotal({ ...unaccountable, historicalInputTokens: 180 }, partial), 187);
+  // Unaccountable window shows the covered subset total, marked by the caller.
+  assert.equal(displayedSummaryTotal(unaccountable, partial), 520);
+  // No coverage information at all still yields the honest dash.
+  assert.equal(displayedSummaryTotal(unaccountable, null), null);
+  assert.equal(displayedSummaryTotal(unaccountable, partialSummary({ successCount: 4, coveredRequests: 0, byDay: {} })), null);
 });
