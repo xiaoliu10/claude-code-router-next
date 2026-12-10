@@ -597,7 +597,8 @@
     "client_qwen_code": "Qwen Code",
     "client_opencode": "opencode",
     "client_api": "API",
-    "client_unknown": "其他"
+    "client_unknown": "其他",
+    "total_tokens_partial": "总 Token（部分）"
   },
   "geminiOauth": {
     "title": "Gemini（Antigravity）订阅账号",

@@ -42,6 +42,50 @@ export function displayedUsageTotal(row: UsageTokenCounts) {
   return isCount(historicalTotal) ? historicalTotal : null;
 }
 
+/**
+ * The summary card's total tile. A fully accountable window wins; otherwise
+ * the confirmable covered subset stands in, exactly like the desktop usage
+ * tables, so a single unknown-caliber record cannot blank the whole card.
+ *
+ * Returns the value TOGETHER WITH its source so the caller can mark the tile
+ * honestly: "partial" markers belong only to numbers actually taken from the
+ * covered subset, never to exact or historical-recovered totals (which are
+ * complete even when other tiles in the same window are unaccountable).
+ */
+export type SummaryTotal =
+  | { value: number; source: "exact" }
+  | { value: number; source: "historical" }
+  | { value: number; source: "covered-subset" }
+  | { value: null; source: "none" };
+
+export function displayedSummaryTotal(
+  row: UsageTokenCounts,
+  partial: ReturnType<typeof partialSummary>
+): SummaryTotal {
+  const exact = displayedUsageTotal(row);
+  if (exact !== null) {
+    // The exact branch subsumes the historical recovery (it falls back to
+    // the historical sums internally), so report whichever fired by probing
+    // the same gates it uses.
+    const { total } = usageTokens(row);
+    return total !== null
+      ? { value: exact, source: "exact" }
+      : { value: exact, source: "historical" };
+  }
+  return partial ? { value: partial.total, source: "covered-subset" } : { value: null, source: "none" };
+}
+
+/**
+ * Whether the total tile needs "partial" marking: true only when the
+ * displayed number actually comes from the covered subset. A component
+ * that keys its marker/label/tooltip on this predicate instead of on
+ * `partial != null` will never mislabel a complete (exact or
+ * historical-recovered) total as partial.
+ */
+export function isSummaryTotalPartial(total: SummaryTotal): boolean {
+  return total.source === "covered-subset";
+}
+
 // Legacy gateways only expose a normalized sum for fully accounted day buckets.
 // Use the same subset for output, cache reads and the hit-rate denominator.
 export function partialSummary(s: SummaryCoverage) {
