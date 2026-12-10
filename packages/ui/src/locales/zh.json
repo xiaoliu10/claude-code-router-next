@@ -41,7 +41,8 @@
     "advanced_router": "高级路由",
     "language": "语言",
     "check_updates": "检查更新",
-    "usage": "用量统计"
+    "usage": "用量统计",
+    "loading_config": "正在加载配置…"
   },
   "advanced_router": {
     "title": "高级路由",
