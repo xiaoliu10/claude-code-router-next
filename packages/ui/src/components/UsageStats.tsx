@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { usageDateRange, type UsageRange } from "@/utils/usageDateRange";
-import { displayedSummaryTotal, displayedUsageTotal, partialSummary, usageTokens } from "@/utils/usageTokens";
+import { displayedSummaryTotal, displayedUsageTotal, isSummaryTotalPartial, partialSummary, usageTokens } from "@/utils/usageTokens";
 import { api } from "@/lib/api";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -442,16 +442,23 @@ export function UsageStats() {
             };
             const tokens = usageTokens(counts);
             const partial = tokens.total === null ? partialSummary(summary) : null;
-            const displayedTotal = displayedSummaryTotal(counts, partial);
+            const summaryTotal = displayedSummaryTotal(counts, partial);
+            const displayedTotal = summaryTotal.value;
             // "Partial" describes the SOURCE of the displayed number, not the
-            // window: a total recovered from the historical sums is complete,
-            // so it must not inherit the subset's marker, label or tooltip.
-            const totalIsPartial = displayedTotal !== null && tokens.total === null
-              && (summary.totalHistoricalInputTokens == null) && partial !== null;
-            const displayedRate = totalIsPartial ? partial!.hitRate : tokens.hitRate;
-            const coverage = totalIsPartial && (partial!.requests !== null
-              ? t("usage.covered_requests", { count: partial!.requests, total: summary.successCount })
-              : t("usage.covered_dates", { dates: partial!.days.join(", ") }));
+            // window: only a total actually taken from the covered subset is
+            // partial. Exact and historical-recovered totals are complete even
+            // when other tiles in the same window are unaccountable.
+            const totalIsPartial = isSummaryTotalPartial(summaryTotal);
+            // The hit-rate tile keeps its own convention: whenever a covered
+            // subset stands in for the window (regardless of which total the
+            // number tile shows), show the subset hit rate with its coverage
+            // note; the subset rate is computable even when the complete rate
+            // is not (its denominator is the effective input, which is exactly
+            // what is null in those windows).
+            const displayedRate = partial ? partial.hitRate : tokens.hitRate;
+            const coverage = partial && (partial.requests !== null
+              ? t("usage.covered_requests", { count: partial.requests, total: summary.successCount })
+              : t("usage.covered_dates", { dates: partial.days.join(", ") }));
             return (
               <div className="grid grid-cols-5 gap-2 mb-3">
               <div className="rounded-lg border bg-blue-50 p-2 text-center">
