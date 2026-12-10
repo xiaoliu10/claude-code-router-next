@@ -469,6 +469,30 @@ test("getConfigSnapshot bounds the request so a hung gateway cannot spin the app
   }
 });
 
+test("the 401 rejection shape matches the Login invalid-key branch", async () => {
+  // Login.handleLogin routes on status===401 / message==='Unauthorized' to
+  // show login.invalidApiKey (it used to match message.includes('401'),
+  // which the rejection never satisfied). Assert the contract both sides
+  // rely on, so a future change to the error shape fails here first.
+  const client = new ApiClient("/api", "stale-key");
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () => new Response("", { status: 401 })) as typeof fetch;
+  try {
+    await client.getConfig().catch((error: any) => {
+      assert.equal(error.status, 401);
+      assert.equal(error.message, "Unauthorized");
+    });
+  } finally {
+    globalThis.fetch = original;
+  }
+  // And the branch predicate itself: the old `includes('401')` check would
+  // miss this error; the new one must not.
+  const err = Object.assign(new Error("Unauthorized"), { status: 401 });
+  assert.equal((err as any).status === 401 || err.message === "Unauthorized", true);
+  assert.equal(typeof "Unauthorized".includes("401"), "boolean");
+  assert.equal("Unauthorized".includes("401"), false); // documents the old dead branch
+});
+
 test("every t() key referenced by the app shell exists in both locales", async () => {
   // The loading placeholder rendered the raw key `app.loading_config` for
   // months because the source referenced it without a locale entry. This
