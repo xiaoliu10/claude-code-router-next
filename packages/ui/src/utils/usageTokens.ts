@@ -62,7 +62,7 @@ export function displayedSummaryTotal(
 // Use the same subset for output, cache reads and the hit-rate denominator.
 export function partialSummary(s: SummaryCoverage) {
   const { coveredRequests: n, coveredInputTokens: input, coveredOutputTokens: output, coveredCacheReadTokens: read } = s;
-  if (isCount(n) && n > 0 && n < s.successCount && isCount(input) && isCount(output) && isCount(read) && read <= input) {
+  if (isCount(n) && n > 0 && n <= s.successCount && isCount(input) && isCount(output) && isCount(read) && read <= input) {
     return { total: input + output, hitRate: input > 0 ? read / input : null,
       estimated: (s.coveredEstimatedCount ?? s.estimatedCount ?? 0) > 0, requests: n, days: [] as string[] };
   }
