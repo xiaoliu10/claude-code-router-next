@@ -67,7 +67,7 @@ interface ModelDayData {
   cacheCreationInputTokens?: number;
 }
 
-interface UsageSummary {
+export interface UsageSummary {
   estimatedCount?: number;
   totalRequests: number;
   successCount: number;
@@ -139,6 +139,87 @@ function formatTime(ts: string): string {
     minute: "2-digit",
     second: "2-digit",
   });
+}
+
+export function UsageSummaryCards({ summary }: { summary: UsageSummary }) {
+  const { t } = useTranslation();
+  const counts = {
+    inputTokens: summary.totalInputTokens,
+    effectiveInputTokens: summary.totalEffectiveInputTokens,
+    historicalInputTokens: summary.totalHistoricalInputTokens,
+    cacheReadInputTokens: summary.totalCacheReadInputTokens,
+    cacheCreationInputTokens: summary.totalCacheCreationInputTokens,
+    outputTokens: summary.totalOutputTokens,
+  };
+  const tokens = usageTokens(counts);
+  const partial = tokens.total === null ? partialSummary(summary) : null;
+  const summaryTotal = displayedSummaryTotal(counts, partial);
+  const displayedTotal = summaryTotal.value;
+  // "Partial" describes the SOURCE of the displayed number, not the
+  // window: only a total actually taken from the covered subset is
+  // partial. Exact and historical-recovered totals are complete even
+  // when other tiles in the same window are unaccountable.
+  const totalIsPartial = isSummaryTotalPartial(summaryTotal);
+  // The hit-rate tile keeps its own convention: whenever a covered
+  // subset stands in for the window (regardless of which total the
+  // number tile shows), show the subset hit rate with its coverage
+  // note; the subset rate is computable even when the complete rate
+  // is not (its denominator is the effective input, which is exactly
+  // what is null in those windows).
+  const displayedRate = partial ? partial.hitRate : tokens.hitRate;
+  const coverage = partial && (partial.requests !== null
+    ? t("usage.covered_requests", { count: partial.requests, total: summary.successCount })
+    : t("usage.covered_dates", { dates: partial.days.join(", ") }));
+  return (
+    <div className="grid grid-cols-5 gap-2 mb-3">
+      <div className="rounded-lg border bg-blue-50 p-2 text-center">
+        <div className="text-lg font-bold text-blue-600">{summary.totalRequests}</div>
+        <div className="text-xs text-gray-500">{t("usage.total_requests")}{summary.estimatedCount ? ` · ${summary.estimatedCount} estimated / 估算` : ""}</div>
+        <div className="text-xs text-green-500">{summary.successCount} ok / <span className="text-red-500">{summary.errorCount} err</span></div>
+      </div>
+      <div className="rounded-lg border bg-gray-50 p-2 text-center">
+        <div className="text-lg font-bold text-gray-700">
+          {summary.totalRequests > 0 ? ((summary.successCount / summary.totalRequests) * 100).toFixed(1) + "%" : "-"}
+        </div>
+        <div className="text-xs text-gray-500">{t("usage.success_rate")}</div>
+      </div>
+      <div className="rounded-lg border bg-green-50 p-2 text-center">
+        <div className="text-lg font-bold text-green-600">{formatTokens(tokens.cacheMissInput ?? summary.totalInputTokens)}</div>
+        <div className="text-xs text-gray-500">{t(tokens.cacheMissInput === null ? "usage.reported_input" : "usage.total_input_tokens")}</div>
+      </div>
+      <div className="rounded-lg border bg-yellow-50 p-2 text-center">
+        <div className="text-lg font-bold text-yellow-600">{formatTokens(summary.totalOutputTokens)}</div>
+        <div className="text-xs text-gray-500">{t("usage.total_output_tokens")}</div>
+      </div>
+      <div className="rounded-lg border bg-indigo-50 p-2 text-center" title={totalIsPartial ? coverage || undefined : undefined}>
+        <div className="text-lg font-bold text-indigo-600">{formatTokens(displayedTotal)}{totalIsPartial ? " *" : ""}</div>
+        <div className="text-xs text-gray-500">{t(totalIsPartial ? "usage.total_tokens_partial" : "usage.total_tokens")}</div>
+      </div>
+      <div className="rounded-lg border bg-emerald-50 p-2 text-center">
+        <div className="text-lg font-bold text-emerald-600">{formatTokens(summary.totalCacheReadInputTokens || 0)}</div>
+        <div className="text-xs text-gray-500">{t("usage.cache_read")}</div>
+      </div>
+      <div className="rounded-lg border bg-teal-50 p-2 text-center">
+        <div className="text-lg font-bold text-teal-600">{formatTokens(summary.totalCacheCreationInputTokens || 0)}</div>
+        <div className="text-xs text-gray-500">{t("usage.cache_creation")}</div>
+      </div>
+      <div className="rounded-lg border bg-cyan-50 p-2 text-center" title={coverage || undefined}>
+        <div className="text-lg font-bold text-cyan-600">
+          {displayedRate === null ? "—" : (displayedRate * 100).toFixed(2) + "%"}
+        </div>
+        <div className="text-xs text-gray-500">{t("usage.cache_hit_rate")}</div>
+      </div>
+      <div className="rounded-lg border bg-purple-50 p-2 text-center">
+        <div className="text-lg font-bold text-purple-600">{formatMs(summary.avgTtft)}</div>
+        <div className="text-xs text-gray-500">{t("usage.avg_ttft")}</div>
+      </div>
+      <div className="rounded-lg border bg-pink-50 p-2 text-center">
+        <div className="text-lg font-bold text-pink-600">{formatSpeed(summary.avgTokensPerSecond)}</div>
+        <div className="text-xs text-gray-500">{t("usage.avg_speed")}</div>
+      </div>
+      <p className="col-span-full text-xs text-gray-500">{t("usage.token_accounting")}</p>
+    </div>
+  );
 }
 
 export function UsageStats() {
@@ -431,85 +512,7 @@ export function UsageStats() {
       <CardContent className="flex-1 overflow-auto pt-4">
           {loadFailed && <p role="alert" className="mb-2 text-sm text-red-600">{t("usage.fetch_failed")}</p>}
           {/* Summary Cards */}
-          {summary && (() => {
-            const counts = {
-              inputTokens: summary.totalInputTokens,
-              effectiveInputTokens: summary.totalEffectiveInputTokens,
-              historicalInputTokens: summary.totalHistoricalInputTokens,
-              cacheReadInputTokens: summary.totalCacheReadInputTokens,
-              cacheCreationInputTokens: summary.totalCacheCreationInputTokens,
-              outputTokens: summary.totalOutputTokens,
-            };
-            const tokens = usageTokens(counts);
-            const partial = tokens.total === null ? partialSummary(summary) : null;
-            const summaryTotal = displayedSummaryTotal(counts, partial);
-            const displayedTotal = summaryTotal.value;
-            // "Partial" describes the SOURCE of the displayed number, not the
-            // window: only a total actually taken from the covered subset is
-            // partial. Exact and historical-recovered totals are complete even
-            // when other tiles in the same window are unaccountable.
-            const totalIsPartial = isSummaryTotalPartial(summaryTotal);
-            // The hit-rate tile keeps its own convention: whenever a covered
-            // subset stands in for the window (regardless of which total the
-            // number tile shows), show the subset hit rate with its coverage
-            // note; the subset rate is computable even when the complete rate
-            // is not (its denominator is the effective input, which is exactly
-            // what is null in those windows).
-            const displayedRate = partial ? partial.hitRate : tokens.hitRate;
-            const coverage = partial && (partial.requests !== null
-              ? t("usage.covered_requests", { count: partial.requests, total: summary.successCount })
-              : t("usage.covered_dates", { dates: partial.days.join(", ") }));
-            return (
-              <div className="grid grid-cols-5 gap-2 mb-3">
-              <div className="rounded-lg border bg-blue-50 p-2 text-center">
-                <div className="text-lg font-bold text-blue-600">{summary.totalRequests}</div>
-                <div className="text-xs text-gray-500">{t("usage.total_requests")}{summary.estimatedCount ? ` · ${summary.estimatedCount} estimated / 估算` : ""}</div>
-                <div className="text-xs text-green-500">{summary.successCount} ok / <span className="text-red-500">{summary.errorCount} err</span></div>
-              </div>
-              <div className="rounded-lg border bg-gray-50 p-2 text-center">
-                <div className="text-lg font-bold text-gray-700">
-                  {summary.totalRequests > 0 ? ((summary.successCount / summary.totalRequests) * 100).toFixed(1) + "%" : "-"}
-                </div>
-                <div className="text-xs text-gray-500">{t("usage.success_rate")}</div>
-              </div>
-              <div className="rounded-lg border bg-green-50 p-2 text-center">
-                <div className="text-lg font-bold text-green-600">{formatTokens(tokens.cacheMissInput ?? summary.totalInputTokens)}</div>
-                <div className="text-xs text-gray-500">{t(tokens.cacheMissInput === null ? "usage.reported_input" : "usage.total_input_tokens")}</div>
-              </div>
-              <div className="rounded-lg border bg-yellow-50 p-2 text-center">
-                <div className="text-lg font-bold text-yellow-600">{formatTokens(summary.totalOutputTokens)}</div>
-                <div className="text-xs text-gray-500">{t("usage.total_output_tokens")}</div>
-              </div>
-              <div className="rounded-lg border bg-indigo-50 p-2 text-center" title={totalIsPartial ? coverage || undefined : undefined}>
-                <div className="text-lg font-bold text-indigo-600">{formatTokens(displayedTotal)}{totalIsPartial ? " *" : ""}</div>
-                <div className="text-xs text-gray-500">{t(totalIsPartial ? "usage.total_tokens_partial" : "usage.total_tokens")}</div>
-              </div>
-              <div className="rounded-lg border bg-emerald-50 p-2 text-center">
-                <div className="text-lg font-bold text-emerald-600">{formatTokens(summary.totalCacheReadInputTokens || 0)}</div>
-                <div className="text-xs text-gray-500">{t("usage.cache_read")}</div>
-              </div>
-              <div className="rounded-lg border bg-teal-50 p-2 text-center">
-                <div className="text-lg font-bold text-teal-600">{formatTokens(summary.totalCacheCreationInputTokens || 0)}</div>
-                <div className="text-xs text-gray-500">{t("usage.cache_creation")}</div>
-              </div>
-              <div className="rounded-lg border bg-cyan-50 p-2 text-center" title={coverage || undefined}>
-                <div className="text-lg font-bold text-cyan-600">
-                  {displayedRate === null ? "—" : (displayedRate * 100).toFixed(2) + "%"}
-                </div>
-                <div className="text-xs text-gray-500">{t("usage.cache_hit_rate")}</div>
-              </div>
-              <div className="rounded-lg border bg-purple-50 p-2 text-center">
-                <div className="text-lg font-bold text-purple-600">{formatMs(summary.avgTtft)}</div>
-                <div className="text-xs text-gray-500">{t("usage.avg_ttft")}</div>
-              </div>
-              <div className="rounded-lg border bg-pink-50 p-2 text-center">
-                <div className="text-lg font-bold text-pink-600">{formatSpeed(summary.avgTokensPerSecond)}</div>
-                <div className="text-xs text-gray-500">{t("usage.avg_speed")}</div>
-              </div>
-              <p className="col-span-full text-xs text-gray-500">{t("usage.token_accounting")}</p>
-            </div>
-            );
-          })()}
+          {summary && <UsageSummaryCards summary={summary} />}
 
           {/* Daily Chart */}
           <div className="mb-2 flex gap-1">

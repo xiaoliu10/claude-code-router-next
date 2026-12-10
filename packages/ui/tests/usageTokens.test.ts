@@ -74,7 +74,7 @@ test("displayedSummaryTotal reports the value together with its source", () => {
 test("isSummaryTotalPartial is true only for the covered-subset source", () => {
   // The component keys marker/label/tooltip on this predicate. Extracted as
   // a pure function so THIS suite can catch a mislabel regression: marking
-  // keyed on `partial != null` (the pre-4e73fa1 bug) fails these exact/或
+  // keyed on `partial != null` (the pre-4e73fa1 bug) fails these exact or
   // historical assertions instead of passing silently.
   assert.equal(isSummaryTotalPartial({ value: 507, source: "exact" }), false);
   assert.equal(isSummaryTotalPartial({ value: 187, source: "historical" }), false);
