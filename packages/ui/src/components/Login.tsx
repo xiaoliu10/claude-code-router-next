@@ -57,7 +57,12 @@ export function Login() {
       navigate('/dashboard');
     } catch (error: any) {
       api.setApiKey('');
-      if (error.message && error.message.includes('401')) {
+      // apiFetch's 401 branch rejects with message 'Unauthorized' + status
+      // 401 (it used to never settle, hiding this branch entirely). The
+      // storage event above also re-fetches the config in ConfigProvider,
+      // whose own 401 clears the key again — stay here and say so instead
+      // of navigating into a dead-end error card.
+      if ((error as { status?: number }).status === 401 || error.message === 'Unauthorized') {
         setError(t('login.invalidApiKey'));
       } else {
         navigate('/dashboard');
