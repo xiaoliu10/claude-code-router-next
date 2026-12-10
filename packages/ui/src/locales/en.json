@@ -41,7 +41,8 @@
     "advanced_router": "Advanced Router",
     "language": "Language",
     "check_updates": "Check for Updates",
-    "usage": "Usage Statistics"
+    "usage": "Usage Statistics",
+    "loading_config": "Loading configuration…"
   },
   "advanced_router": {
     "title": "Advanced Router",

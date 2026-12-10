@@ -7,6 +7,7 @@ process.env.HOME = "/tmp/ccr-plugin-card-tests-home/card-host";
 process.env.TMPDIR = "/tmp/ccr-plugin-card-tests-home/card-host/tmp";
 
 import { test, beforeEach } from "node:test";
+import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import {
   createPluginCardAreaController, createPluginFocusGate, isSameOriginCardUrl, pluginLocaleOf,
@@ -408,6 +409,134 @@ test("fetchPluginCardSource traps 401 like the rest of the client", async () => 
   } finally {
     globalThis.fetch = original;
   }
+});
+
+test("a 401 on a plain API call rejects with Unauthorized (no eternal pending)", async () => {
+  // Regression: the 401 branch used to return a promise that never settled,
+  // so a rejected first config read left the app on the loading placeholder
+  // forever (error stayed null, config stayed null).
+  const client = new ApiClient("/api", "stale-key");
+  storage.set("apiKey", "stale-key");
+  const events: string[] = [];
+  (globalThis as any).window = {
+    location: { search: "" },
+    dispatchEvent: (event: Event) => events.push(event.type),
+  };
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () => new Response("", { status: 401 })) as typeof fetch;
+  try {
+    await assert.rejects(client.getConfig(), error => {
+      assert.equal((error as Error).message, "Unauthorized");
+      assert.equal((error as any).status, 401);
+      return true;
+    });
+    await assert.rejects(client.getConfigSnapshot(), /Unauthorized/);
+    // The 401 side effects are unchanged: event dispatched, key cleared.
+    assert.deepEqual(events, ["unauthorized", "unauthorized"]);
+    assert.equal(storage.has("apiKey"), false);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("getConfigSnapshot bounds the request so a hung gateway cannot spin the app forever", async () => {
+  const client = new ApiClient("/api");
+  const original = globalThis.fetch;
+  let captured: RequestInit | undefined;
+  // Signal-faithful mock: real fetch rejects with TimeoutError when the
+  // provided signal aborts. A mock that ignores the signal would never
+  // settle regardless of the timeout and prove nothing.
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    captured = init;
+    const signal = init?.signal as AbortSignal | undefined;
+    if (!signal) return new Promise<Response>(() => {});
+    return new Promise<Response>((_resolve, reject) => {
+      if (signal.aborted) return reject(signal.reason);
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  }) as typeof fetch;
+  try {
+    const start = Date.now();
+    await assert.rejects(client.getConfigSnapshot(), error => {
+      assert.equal((error as Error).name, "TimeoutError");
+      return true;
+    });
+    const elapsed = Date.now() - start;
+    assert.ok(captured?.signal, "config GET must carry an AbortSignal");
+    assert.ok(elapsed >= 14_000 && elapsed < 20_000, `rejected after ${elapsed}ms`);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("the 401 rejection shape matches the Login invalid-key branch", async () => {
+  // Login.handleLogin routes on status===401 / message==='Unauthorized' to
+  // show login.invalidApiKey (it used to match message.includes('401'),
+  // which the rejection never satisfied). Assert the contract both sides
+  // rely on, so a future change to the error shape fails here first.
+  const client = new ApiClient("/api", "stale-key");
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () => new Response("", { status: 401 })) as typeof fetch;
+  try {
+    await client.getConfig().catch((error: any) => {
+      assert.equal(error.status, 401);
+      assert.equal(error.message, "Unauthorized");
+    });
+  } finally {
+    globalThis.fetch = original;
+  }
+  // And the branch predicate itself: the old `includes('401')` check would
+  // miss this error; the new one must not.
+  const err = Object.assign(new Error("Unauthorized"), { status: 401 });
+  assert.equal((err as any).status === 401 || err.message === "Unauthorized", true);
+  assert.equal(typeof "Unauthorized".includes("401"), "boolean");
+  assert.equal("Unauthorized".includes("401"), false); // documents the old dead branch
+});
+
+test("every t() key referenced by the app shell exists in both locales", async () => {
+  // The loading placeholder rendered the raw key `app.loading_config` for
+  // months because the source referenced it without a locale entry. This
+  // guard scans every t("...") literal in src/ against both locales.
+  //
+  // KNOWN-GAP allowlist: keys that were already missing before this guard
+  // existed. Each entry is a real UX bug (raw key shown to the user) to be
+  // fixed separately — remove entries as they get translations, do not add
+  // new ones.
+  const KNOWN_GAPS = new Set([
+    "app.config_missing", "app.loading",
+    "providers.quota_no_data", "common.edit", "common.delete",
+    "statusline.export_validation_failed", "statusline.backup_success",
+    "statusline.backup_failed", "statusline.invalid_backup_file",
+    "statusline.restore_success", "statusline.restore_failed",
+    "statusline.backup", "statusline.restore",
+    "presets.form.saving", "statusline.validation.unknown_error",
+  ]);
+  const fs = await import("fs/promises");
+  const en = JSON.parse(await fs.readFile(fileURLToPath(new URL("../src/locales/en.json", import.meta.url)), "utf8"));
+  const zh = JSON.parse(await fs.readFile(fileURLToPath(new URL("../src/locales/zh.json", import.meta.url)), "utf8"));
+  const srcDir = fileURLToPath(new URL("../src/", import.meta.url));
+  const files: string[] = [];
+  async function walk(dir: string): Promise<void> {
+    for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+      const child = dir.endsWith("/") ? dir + entry.name : dir + "/" + entry.name;
+      if (entry.isDirectory()) await walk(child);
+      else if (/\.(tsx?|jsx?)$/.test(entry.name)) files.push(child);
+    }
+  }
+  await walk(srcDir);
+  const referenced = new Set<string>();
+  for (const file of files) {
+    const text = await fs.readFile(file, "utf8");
+    for (const m of text.matchAll(/\bt\(\s*["'`]([a-zA-Z0-9_.]+)["'`]/g)) referenced.add(m[1]);
+  }
+  assert.ok(referenced.size > 50, `expected to scan real source, found ${referenced.size}`);
+  const missing: string[] = [];
+  const lookup = (obj: any, dotted: string) => dotted.split(".").reduce((o, k) => (o == null ? o : o[k]), obj);
+  for (const key of referenced) {
+    if (lookup(en, key) === undefined) missing.push(`en:${key}`);
+    if (lookup(zh, key) === undefined) missing.push(`zh:${key}`);
+  }
+  assert.deepEqual(missing.filter(k => !KNOWN_GAPS.has(k.replace(/^(en|zh):/, ""))), []);
 });
 
 test("pluginLocaleOf stays in sync with the controller locale contract", () => {

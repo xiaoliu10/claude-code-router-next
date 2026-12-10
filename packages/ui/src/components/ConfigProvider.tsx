@@ -57,7 +57,12 @@ export function ConfigProvider({ children }: ConfigProviderProps) {
     api.getConfigSnapshot().then(snapshot => {
       if (active) setDraft(openConfigDraft(snapshot));
     }).catch(err => {
-      if (active) setError(err as Error);
+      // Mirror refreshConfig: a bare Unauthorized means the user is not
+      // authenticated yet — the app is navigating to /login, and persisting
+      // the error here would render the dead-end System Error card on any
+      // protected route (ProtectedRoute is a pass-through). Only genuine
+      // failures belong in the error state.
+      if (active && (err as Error).message !== 'Unauthorized') setError(err as Error);
     });
     return () => { active = false; };
   }, [apiKey]);
