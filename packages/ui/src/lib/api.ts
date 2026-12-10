@@ -117,9 +117,13 @@ class ApiClient {
         // For memory router, we need to use the router instance
         // We'll dispatch a custom event that the app can listen to
         window.dispatchEvent(new CustomEvent('unauthorized'));
-        // Return a promise that never resolves to prevent further execution
+        // Reject with the message the callers already match on (App checkAuth
+        // navigates to /login; ConfigProvider suppresses the error banner).
+        // This used to be a promise that never settled, which left the app
+        // spinning on a loading placeholder forever when the very first
+        // config read was 401 — the event listener had nothing to render.
         if (isPluginApi) throw Object.assign(new Error('Plugin request failed'), { reason: 'request_failed', plugin: pluginName });
-        return new Promise(() => {}) as Promise<T>;
+        throw Object.assign(new Error('Unauthorized'), { status: 401 });
       }
 
       if (!response.ok && isPluginApi) {
@@ -292,7 +296,7 @@ class ApiClient {
 
   async getConfigSnapshot(): Promise<ConfigSnapshot> {
     let revision: string | null = null;
-    const config = await this.apiFetch<Config>('/config', { method: 'GET' }, response => {
+    const config = await this.apiFetch<Config>('/config', { method: 'GET', timeoutMs: ApiClient.CONFIG_READ_TIMEOUT_MS }, response => {
       revision = response.headers.get('X-CCR-Config-Revision');
     });
     return { config, revision };
@@ -517,6 +521,12 @@ class ApiClient {
   // so the cap only guards against a hung server; it is NOT the slow-network
   // signal (that comes from the server-side probe telemetry).
   private static readonly MANAGEMENT_READ_TIMEOUT_MS = 10_000;
+  // The initial config read renders the whole app; a hung request used to
+  // leave an eternal loading placeholder. Bounded so it degrades to a
+  // visible error (and a refresh) instead. Generous because a busy gateway
+  // has been observed serving this endpoint in >10 s under a 429 retry
+  // storm; aborting at 10 s would turn a slow success into an error.
+  private static readonly CONFIG_READ_TIMEOUT_MS = 15_000;
 
   // Get provider health status (circuit-breaker states + probe telemetry)
   async getProviderHealth(): Promise<ProviderHealthResponse> {
