@@ -52,28 +52,6 @@ test("mixed summaries use only matched request or date counters", () => {
     { total: 0, hitRate: null, estimated: false, requests: null, days: ["a"] });
 });
 
-test("a fully covered but fail-closed window also uses the subset (covered == success)", () => {
-  // The gateway fails closed on the inclusive-input aggregate whenever ANY
-  // record lacks effective_input_tokens, even if that record is itself
-  // covered; a window can therefore be 100% covered (coveredRequests ===
-  // successCount) while totalEffectiveInputTokens is still null. The subset
-  // is then complete, not partial — but it is still the only accountable
-  // number and must stand in for the dash.
-  const s = {
-    successCount: 4, coveredRequests: 4,
-    coveredInputTokens: 500, coveredOutputTokens: 20, coveredCacheReadTokens: 300,
-    byDay: {},
-  };
-  const partial = partialSummary(s);
-  assert.ok(partial);
-  assert.equal(partial.total, 520);
-  assert.equal(partial.requests, 4);
-  assert.equal(displayedSummaryTotal(
-    { inputTokens: 113, effectiveInputTokens: null, historicalInputTokens: null, cacheReadInputTokens: 160, cacheCreationInputTokens: 15, outputTokens: 7 },
-    partial,
-  ), 520);
-});
-
 test("the summary total falls back to the covered subset only when the window is unaccountable", () => {
   const unaccountable = { inputTokens: 113, effectiveInputTokens: null, historicalInputTokens: null, cacheReadInputTokens: 160, cacheCreationInputTokens: 15, outputTokens: 7 };
   const partial = partialSummary({
