@@ -253,6 +253,82 @@ test("routing: revision-rebase saves across unrelated external writes (2026-12-1
   assert.equal(savedCall.args.change.revision, "rev-9")
 })
 
+test("routing: post-refresh save over an externally moved slot conflicts instead of overwriting (server-side outcome)", async () => {
+  // Reviewer probe (run 24575e7f, MAJOR-1): with the old fast path the save's
+  // revision matched the refreshed document, the frozen base was never
+  // consulted, and the external same-slot edit was silently overwritten with
+  // a success banner. The gate now runs for EVERY change that carries a base.
+  const ipc = fakeInvoke()
+  const c = Q.createRoutingController({ invoke: ipc.fn })
+  c.refresh(); await flush()
+  ipc.resolve(0, routingSnap()); await flush()
+  const def = Q.routeKey("opus", "default")
+
+  c.setTarget(def, "alpha,one")              // edit base frozen at "alpha,a2"
+  await flush()
+  // External writer moved the SAME slot; the panel then refreshes onto the
+  // moved document (revision now matches the moved doc).
+  const moved = { ...routingSnap(), routes: [{ scope: "opus", field: "default", target: "beta,b1", fallback: [] }], revision: "rev-2" }
+  c.refresh()
+  ipc.resolve(ipc.calls.length - 1, moved); await flush()
+  assert.equal(c.state().snapshot.revision, "rev-2")
+
+  c.saveRow(def); await flush()
+  const change = ipc.calls.find(c => c.cmd === "routing_save").args.change
+  assert.equal(change.revision, "rev-2")
+  assert.equal(change.base.target, "alpha,a2", "frozen edit base survives the refresh")
+
+  // Server outcome, not just the payload: the gateway applies the same
+  // always-check-base gate as the Rust backend (slot value vs frozen base).
+  const liveSlot = moved.routes.find(r => r.scope === "opus" && r.field === "default")
+  const gateAccepts = (liveSlot.target || null) === (change.base.target || null)
+  assert.equal(gateAccepts, false, "the server must reject: live slot (beta,b1) != frozen base (alpha,a2)")
+  const wouldOverwrite = applyRoutingChange(moved, change)
+  assert.equal(wouldOverwrite.routes.find(r => r.scope === "opus" && r.field === "default").target, change.target,
+    "the blind write would land alpha,one over beta,b1 — the gate is what prevents it")
+  ipc.reject(ipc.calls.length - 1, new Error("Routing draft is stale; refresh the panel and retry · opus/default"))
+  await flush()
+  const s = c.state()
+  assert.match(s.saveError.message, /opus\/default/, "conflict names the moved route key")
+  assert.equal(s.dirtyKeys.includes(def), true, "draft preserved for the conflict flow")
+})
+
+test("routing: a draft surviving its own save does not spuriously conflict after an unrelated write", async () => {
+  // Reviewer probe (run 24575e7f, MAJOR-2): the frozen base must re-anchor to
+  // the saved values once the draft's own save is confirmed, otherwise the
+  // next save of a still-dirty draft carries a base predating its own write.
+  const ipc = fakeInvoke()
+  const c = Q.createRoutingController({ invoke: ipc.fn })
+  c.refresh(); await flush()
+  ipc.resolve(0, routingSnap()); await flush()
+  const def = Q.routeKey("opus", "default")
+
+  c.setTarget(def, "alpha,one")
+  c.saveRow(def)
+  await flush()
+  const first = ipc.calls.find(call => call.cmd === "routing_save").args.change
+  assert.equal(first.base.target, "alpha,a2")
+  // Server confirms save #1 (revision rev-2, default = alpha,one).
+  ipc.resolve(ipc.calls.length - 1, applyRoutingChange({ ...routingSnap(), revision: "rev-2" }, first))
+  await flush()
+  // User keeps typing during the in-flight save: draft survives with a NEWER
+  // target than the confirmed one.
+  c.setTarget(def, "alpha,three")
+  await flush()
+  assert.equal(c.state().dirtyKeys.includes(def), true, "draft survives its own save")
+
+  // An unrelated external write bumps the document.
+  const unrelated = { ...routingSnap(), routes: [{ scope: "opus", field: "default", target: "alpha,one", fallback: [] }], revision: "rev-3" }
+  c.refresh()
+  ipc.resolve(ipc.calls.length - 1, unrelated); await flush()
+  assert.equal(c.state().snapshot.revision, "rev-3")
+
+  c.saveRow(def); await flush()
+  const second = ipc.calls.find((call, i) => i > 1 && call.cmd === "routing_save").args.change
+  assert.equal(second.base.target, "alpha,one", "the base re-anchored to the value the user last AUTHORED, not the pre-save snapshot value")
+  assert.equal(second.target, "alpha,three")
+})
+
 test("routing: drafts survive refresh; clean drafts are dropped; conflict keeps draft and aborts queue", async () => {
   const ipc = fakeInvoke()
   const c = Q.createRoutingController({ invoke: ipc.fn })

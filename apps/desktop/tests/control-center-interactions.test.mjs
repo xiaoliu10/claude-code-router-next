@@ -856,7 +856,10 @@ test('interaction: summary gains ttft/speed/success cells and css charts sort, f
       { name: '2026-11-18', requests: 1, inputTokens: 100, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0 },
       { name: '2026-11-16', requests: 1, inputTokens: 900, outputTokens: 400, cacheReadTokens: 0, cacheWriteTokens: 0 },
       { name: '2026-11-17', requests: 1, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
-      { name: '2026-11-19', requests: 1, inputTokens: 100, outputTokens: null, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      // Unknown caliber day WITH strict-subset coverage: the chart must show
+      // the marked covered-subset total (60 = 40 input + 20 output), not "—".
+      { name: '2026-11-19', requests: 1, inputTokens: 100, outputTokens: null, cacheReadTokens: 0, cacheWriteTokens: 0, successCount: 4,
+        covered: { requests: 3, inputTokens: 40, outputTokens: 20, cacheReadTokens: 10, cacheWriteTokens: 0 } },
     ], updatedAt: new Date(2026, 10, 22).toISOString() }) });
   await openUsage(h);
   const body = h.id('usage-body');
@@ -879,9 +882,13 @@ test('interaction: summary gains ttft/speed/success cells and css charts sort, f
   assert.equal(bars[1].style.height, '0%', 'zero-token days have no filled bar');
   assert.equal(bars[2].title.startsWith('2026-11-18'), true);
   assert.equal(bars[2].style.height, '12%', 'smaller days scale relative to the max');
-  assert.equal(bars[3].style.height, '0%', 'unknown totals have no filled bar');
+  // 11-19's total is unknown-caliber, but its covered subset is confirmable:
+  // the bar shows the marked subset (60, " *") and the tooltip names coverage.
+  assert.equal(bars[3].style.height, '5%', 'covered-subset total (60 of 1300 max) fills a real bar');
+  assert.ok(bars[3].title.includes('总量 60（60）'), bars[3].title);
+  assert.ok(bars[3].title.includes('部分覆盖 3 / 4 次成功请求'), bars[3].title);
   assert.deepEqual(dayCard.querySelectorAll('.usage-day-date').map(n => n.textContent), ['11-16', '11-17', '11-18', '11-19', '11-20', '11-21', '11-22']);
-  assert.deepEqual(dayCard.querySelectorAll('.usage-day-value').map(n => n.textContent), ['1.3K', '0', '150', '—', '0', '0', '0']);
+  assert.deepEqual(dayCard.querySelectorAll('.usage-day-value').map(n => n.textContent), ['1.3K', '0', '150', '60 *', '0', '0', '0']);
   // Model chart: ranked by effective (cache-aware) input+output desc, capped at 10, exact values in title.
   const modelCard = body.querySelectorAll('.usage-card').find(c => c.textContent.includes('模型 Top 10'));
   const rows = modelCard.querySelectorAll('.usage-hbar-row');

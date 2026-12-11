@@ -262,13 +262,14 @@ pub struct RoutingChange {
     pub field: String,
     pub target: Option<String>,
     pub fallback: Option<Vec<String>>,
-    /// Route values from the same snapshot `revision` identifies. The revision
-    /// covers the whole document, so a mismatch alone does not prove this
-    /// draft was overwritten — unrelated writes (another panel, the gateway's
-    /// own provider/client sync) bump it constantly. When the revision moved,
-    /// the draft is rebased if every route slot the change writes still holds
-    /// its base value; only a same-slot move is a genuine conflict. Absent
-    /// (older client) keeps the conservative whole-document rule.
+    /// What the user actually saw when the edit started (the panel freezes
+    /// this at first edit; it can predate the revision sent with the save).
+    /// The revision digest covers the whole document, so it can never prove a
+    /// draft's slot is untouched; the base is checked for EVERY change that
+    /// carries one, regardless of whether the revision matches the live
+    /// digest. A draft is rebased when every route slot the change writes
+    /// still holds its base value; a same-slot move is a genuine conflict.
+    /// Absent (older client) keeps the conservative whole-document rule.
     #[serde(default)]
     pub base: Option<RouteBase>,
 }
@@ -347,7 +348,15 @@ impl ControlService {
             let live_revision = revision_of(config);
             let mut conflicts: Vec<String> = Vec::new();
             for change in changes {
-                if change.revision == live_revision {
+                // The fast path (revision matches the live digest) must NOT
+                // skip the base check for drafts that carry one: a dirty draft
+                // shows its DRAFT value, not the snapshot's, so "revision ==
+                // live" does not mean the user saw the live slot value. After
+                // a refresh onto an externally-moved document, the frozen
+                // base is the only record of what the user actually saw —
+                // exactly the case the base exists for. Only base-less
+                // changes (older clients) keep the whole-document rule.
+                if change.base.is_none() && change.revision == live_revision {
                     continue;
                 }
                 if let Some(key) = stale_conflict(config, change) {
@@ -392,7 +401,7 @@ impl ControlService {
                     )
                     .await
                     .map_err(|error| match error {
-                        ConditionalSaveError::Stale => format!("{ERR_STALE} · conflicting"),
+                        ConditionalSaveError::Stale => format!("{ERR_STALE} · document moved again during save"),
                         ConditionalSaveError::Unconfirmed => ERR_SAVE_NOT_CONFIRMED.into(),
                     })?
             }
@@ -2163,6 +2172,50 @@ mod tests {
             .unwrap_err();
         assert!(error.contains("opus/think"), "{error}");
         assert_eq!(mock.finish().await.len(), 3);
+    }
+
+    // ==================== ERR_REVISION_MISSING (older gateways) ====================
+    // Mirrors general.rs missing_or_invalid_gateway_revision_blocks_writes: a
+    // gateway without a valid 64-hex config-revision header cannot support the
+    // conditional write, so routing saves hard-fail instead of silently
+    // degrading to the overwrite-prone unconditional POST.
+
+    #[tokio::test]
+    async fn missing_or_invalid_gateway_revision_blocks_routing_writes() {
+        let original = config();
+        let change = RoutingChange {
+            base: Some(RouteBase {
+                target: Some("alpha,two".into()),
+                fallback: None,
+            }),
+            revision: revision_of(&original),
+            scope: "opus".into(),
+            field: "think".into(),
+            target: Some("alpha,one".into()),
+            fallback: None,
+        };
+        for revision in [None, Some("malformed")] {
+            let mock = crate::api::mock::Mock::with_config_revision(
+                vec![response(original.clone())],
+                revision,
+            );
+            let service = ControlService::new(Some(mock.client()));
+            let error = service.routing_save(change.clone()).await.unwrap_err();
+            assert!(error.contains("revision"), "{error}");
+            assert_eq!(mock.finish().await.len(), 1);
+
+            let mock = crate::api::mock::Mock::with_config_revision(
+                vec![response(original.clone())],
+                revision,
+            );
+            let service = ControlService::new(Some(mock.client()));
+            let error = service
+                .routing_flags(revision_of(&original), false, false, None)
+                .await
+                .unwrap_err();
+            assert!(error.contains("revision"), "{error}");
+            assert_eq!(mock.finish().await.len(), 1);
+        }
     }
 
     #[tokio::test]

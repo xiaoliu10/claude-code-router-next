@@ -760,6 +760,21 @@
       return { ok: true };
     }
 
+    // After a draft's own save is CONFIRMED by the server, the saved values
+    // become "the last state the user authored": re-anchor the frozen edit
+    // base to them. A draft that survives its own save (user typed during the
+    // in-flight request) would otherwise carry a base predating its own
+    // written value, turning the next save into a spurious conflict.
+    function reanchorDraft(key, change) {
+      var d = drafts.get(key);
+      if (!d) return;
+      d.editBaseTarget = change.target || '';
+      if (change.fallback !== null) {
+        d.editBaseFallback = change.fallback.slice();
+        d.fallbackDirty = true;
+      }
+    }
+
     function routeChange(key, draft) {
       var parts = splitKey(key);
       // `base` mirrors the slots this change writes, taken from the edit
@@ -797,6 +812,7 @@
         keys.forEach(function (key, index) {
           var draft = drafts.get(key);
           if (draft && draft.target === targets[index]) draft.target = changes[index].target || '';
+          reanchorDraft(key, changes[index]);
         });
         adopt(response);
         savingGroups = false;
@@ -828,6 +844,7 @@
         var currentDraft = drafts.get(key);
         // Normalize only the submitted target; newer typing remains a draft.
         if (currentDraft && currentDraft.target === submittedTarget) currentDraft.target = change.target || '';
+        reanchorDraft(key, change);
         adopt(resp);
         if (isClean(key)) {
           drafts.delete(key);
@@ -1751,10 +1768,11 @@
       if (cmd === 'routing_snapshot') return delay(copy(routing));
       if (cmd === 'routing_save') {
         var change = a.change && typeof a.change === 'object' ? a.change : {};
-        if (change.revision !== routing.revision) {
-          // Mirror the native rebase rule: the save survives a revision
-          // mismatch only when every slot it writes still holds the base
-          // value the snapshot showed.
+        if (change.revision !== routing.revision || (change.base && typeof change.base === 'object')) {
+          // Mirror the native rule: EVERY change carrying a base is checked
+          // against the live slots (the fast path only applies to base-less
+          // changes), because a dirty draft shows its draft value — revision
+          // equality does not prove the user saw the live slot value.
           var route = findRoute(routing, change.scope, change.field);
           var base = change.base && typeof change.base === 'object' ? change.base : null;
           var targetIntact = route && base && (route.target || null) === (base.target || null);
@@ -1778,7 +1796,7 @@
           return false;
         })) return Promise.reject(new Error('模型组修改无效'));
         var staleGroups = changes.some(function (change) {
-          if (change.revision === routing.revision) return false;
+          if (change.revision === routing.revision && !(change.base && typeof change.base === 'object')) return false;
           var route = findRoute(routing, change.scope, change.field);
           var base = change.base && typeof change.base === 'object' ? change.base : null;
           var targetIntact = route && base && (route.target || null) === (base.target || null);
@@ -3377,7 +3395,29 @@
 
     // Charts are plain divs; per-bar sizes go through CSSOM writes because the
     // CSP (style-src 'self') blocks inline style attributes.
-    function buildDayChart(rows, compact) {
+    // Day-chart totals: the exact effective-input+output total when the whole
+  // day is accountable; otherwise the confirmable covered subset, marked with
+  // " *" and a coverage note (same convention as the detail tables and the web
+  // console). Marking follows the SOURCE of the displayed number, never the
+  // mere presence of an unknown-caliber record.
+  function dayDisplay(row) {
+    var total = rowTotalTokens(row);
+    if (total !== null) {
+      return { total: total, partial: false, input: cacheMissInputTokens(row),
+        read: row.cacheReadTokens, output: row.outputTokens,
+        note: null };
+    }
+    var partial = partialRowTokens(row);
+    if (partial) {
+      return { total: partial.total, partial: true, input: partial.miss,
+        read: partial.read, output: partial.output,
+        note: '部分覆盖 ' + formatInt(partial.requests) + ' / ' + formatInt(partial.success) + ' 次成功请求，仅统计口径可确认的子集' };
+    }
+    return { total: null, partial: false, input: null, read: row.cacheReadTokens,
+      output: row.outputTokens, note: null };
+  }
+
+  function buildDayChart(rows, compact) {
       var card = el('div', 'usage-card');
       card.appendChild(el('div', 'usage-title', '每日用量（有效输入 + 输出）'));
       var days = (Array.isArray(rows) ? rows : []).slice().sort(function (a, b) {
@@ -3389,17 +3429,18 @@
       }
       if (days.length === 1) {
         var day = days[0];
+        var shown = dayDisplay(day);
         var single = el('div', 'usage-day-summary');
         single.appendChild(el('div', 'usage-day-date', String(day.name)));
-        var singleTotal = rowTotalTokens(day);
-        var totalValue = el('div', 'usage-day-total', (formatCompact(singleTotal) || '—') + ' tokens');
-        if (singleTotal !== null) totalValue.title = formatInt(singleTotal) + ' tokens';
+        var totalValue = el('div', 'usage-day-total', (formatCompact(shown.total) || '—') + (shown.partial ? ' *' : '') + ' tokens');
+        if (shown.total !== null) totalValue.title = (shown.note ? shown.note + ' · ' : '') + formatInt(shown.total) + ' tokens';
         single.appendChild(totalValue);
-        single.appendChild(el('div', 'usage-day-caption', '当日总量 · 有效输入 + 输出'));
+        single.appendChild(el('div', 'usage-day-caption', '当日总量 · 有效输入 + 输出' + (shown.partial ? '（部分记录）' : '')));
         card.appendChild(single);
         return card;
       }
-      var totals = days.map(function (d) { return rowTotalTokens(d); });
+      var shown = days.map(dayDisplay);
+      var totals = shown.map(function (d) { return d.total; });
       var max = Math.max.apply(null, totals.map(function (v) { return v === null ? 0 : v; }));
       var chart = el('div', compact ? 'usage-days-compact' : 'usage-days-fit');
       chart.setAttribute('role', 'region');
@@ -3407,22 +3448,24 @@
       var bars = el('div', 'usage-bars');
       days.forEach(function (d, i) {
         var v = totals[i];
+        var info = shown[i];
         var pct = v > 0 && max > 0 ? Math.max(1, Math.round((v / max) * 100)) : 0;
         var col = el('div', 'usage-bar-col');
         if (!compact) {
-          var value = el('div', 'usage-day-value', formatCompact(v) || '—');
-          if (v !== null) value.title = formatInt(v) + ' tokens';
+          var value = el('div', 'usage-day-value', (formatCompact(v) || '—') + (info.partial ? ' *' : ''));
+          if (v !== null) value.title = (info.note ? info.note + ' · ' : '') + formatInt(v) + ' tokens';
           col.appendChild(value);
         }
         var track = el('div', 'usage-day-track');
         var bar = el('div', 'usage-bar');
         bar.style.height = pct + '%';
         bar.hidden = v === null;
-        var input = cacheMissInputTokens(d);
+        var input = info.input;
         bar.title = d.name + ' · 输入（未命中） ' + (formatCompact(input) || '—') + '（' + (formatInt(input) || '—') + '）'
-          + ' · 缓存读 ' + (formatInt(d.cacheReadTokens) || '—')
-          + ' · 输出 ' + (formatCompact(d.outputTokens) || '—') + '（' + (formatInt(d.outputTokens) || '—') + '）'
-          + ' · 总量 ' + (formatCompact(v) || '—') + '（' + (formatInt(v) || '—') + '）';
+          + ' · 缓存读 ' + (formatInt(info.read) || '—')
+          + ' · 输出 ' + (formatCompact(info.output) || '—') + '（' + (formatInt(info.output) || '—') + '）'
+          + ' · 总量 ' + (formatCompact(v) || '—') + '（' + (formatInt(v) || '—') + '）'
+          + (info.note ? ' · ' + info.note : '');
         track.appendChild(bar);
         col.appendChild(track);
         col.title = bar.title;
