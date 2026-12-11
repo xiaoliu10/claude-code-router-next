@@ -2174,6 +2174,113 @@ mod tests {
         assert_eq!(mock.finish().await.len(), 3);
     }
 
+    // ==================== revision == live must STILL consult the base ====================
+    // MAJOR-1 (run 24575e7f): the old `revision == live_revision { continue; }`
+    // fast path skipped the base check. A dirty draft shows its DRAFT value, so
+    // revision equality never proves the user saw the live slot value. After a
+    // refresh onto an externally moved document the save's revision equals live
+    // and the frozen base is the only record of what the user saw. These drive
+    // the REAL controller (not a hand-computed mirror) so restoring the fast
+    // path fails them.
+
+    #[tokio::test]
+    async fn revision_equal_to_live_still_conflicts_when_base_slot_moved() {
+        let mut live = config();
+        live["Router"]["families"]["opus"]["think"] = json!("beta,three");
+        let live_revision = revision_of(&live);
+        let mock = config_mock(vec![response(live.clone())], &live);
+        let service = ControlService::new(Some(mock.client()));
+        let error = service
+            .routing_save(RoutingChange {
+                base: Some(RouteBase {
+                    target: Some("alpha,two".into()),
+                    fallback: None,
+                }),
+                revision: live_revision,
+                scope: "opus".into(),
+                field: "think".into(),
+                target: Some("alpha,one".into()),
+                fallback: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(error.starts_with(ERR_STALE), "{error}");
+        assert!(error.contains("opus/think"), "{error}");
+        // Rejected before any write: only the snapshot GET happened.
+        assert_eq!(mock.finish().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn revision_equal_to_live_with_intact_base_saves_normally() {
+        let live = config();
+        let live_revision = revision_of(&live);
+        let mut expected = live.clone();
+        expected["Router"]["families"]["opus"]["think"] = json!("alpha,one");
+        let mock = config_mock(
+            vec![
+                response(live.clone()),
+                response(json!({ "success": true })),
+                response(expected.clone()),
+            ],
+            &live,
+        );
+        let service = ControlService::new(Some(mock.client()));
+        let snapshot = service
+            .routing_save(RoutingChange {
+                base: Some(RouteBase {
+                    target: Some("alpha,two".into()),
+                    fallback: None,
+                }),
+                revision: live_revision,
+                scope: "opus".into(),
+                field: "think".into(),
+                target: Some("alpha,one".into()),
+                fallback: None,
+            })
+            .await
+            .expect("intact base at equal revision must save, not over-reject");
+        assert_eq!(snapshot.revision, revision_of(&expected));
+        assert_eq!(mock.finish().await.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn revision_equal_to_live_creates_a_new_alias_with_null_base() {
+        // A brand-new models alias has no live slot; its null base target must
+        // match the absent slot (mirrors the preview fake fix, MAJOR-A).
+        let live = config();
+        let live_revision = revision_of(&live);
+        let mut expected = live.clone();
+        expected["Router"]["models"]["brand-new"] = json!("alpha,one");
+        let mock = config_mock(
+            vec![
+                response(live.clone()),
+                response(json!({ "success": true })),
+                response(expected.clone()),
+            ],
+            &live,
+        );
+        let service = ControlService::new(Some(mock.client()));
+        let snapshot = service
+            .routing_save(RoutingChange {
+                base: Some(RouteBase {
+                    target: None,
+                    fallback: None,
+                }),
+                revision: live_revision,
+                scope: "models".into(),
+                field: "brand-new".into(),
+                target: Some("alpha,one".into()),
+                fallback: None,
+            })
+            .await
+            .expect("new alias creation must not be rejected as stale");
+        assert_eq!(
+            route(&snapshot, "models", "brand-new").target.as_deref(),
+            Some("alpha,one")
+        );
+        assert_eq!(mock.finish().await.len(), 3);
+    }
+
     // ==================== ERR_REVISION_MISSING (older gateways) ====================
     // Mirrors general.rs missing_or_invalid_gateway_revision_blocks_writes: a
     // gateway without a valid 64-hex config-revision header cannot support the

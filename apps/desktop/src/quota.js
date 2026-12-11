@@ -635,6 +635,12 @@
         else if (!draft.fallbackDirty) {
           var parts = splitKey(key);
           draft.fallback = canonicalFallback(snapshot, parts.scope, parts.field);
+          // The displayed fallback now tracks the adopted live list, so the
+          // edit base must track it too: the user's next fallback edit starts
+          // from what they currently SEE, not from a stale frozen list. Without
+          // this, the first fallback edit after a refresh that moved the list
+          // spuriously conflicts against the pre-refresh base.
+          draft.editBaseFallback = draft.fallback.slice();
         }
       });
     }
@@ -1775,8 +1781,13 @@
           // equality does not prove the user saw the live slot value.
           var route = findRoute(routing, change.scope, change.field);
           var base = change.base && typeof change.base === 'object' ? change.base : null;
-          var targetIntact = route && base && (route.target || null) === (base.target || null);
-          var fallbackIntact = !base || base.fallback == null || (route && arrayEq(route.fallback, base.fallback));
+          // An absent slot reads as null target / empty fallback, mirroring the
+          // native stale_conflict: a brand-new alias has no route yet and its
+          // null base target matches the absent slot (creation must succeed).
+          var liveTarget = route ? (route.target || null) : null;
+          var liveFallback = route ? route.fallback : [];
+          var targetIntact = !!base && liveTarget === (base.target || null);
+          var fallbackIntact = !base || base.fallback == null || arrayEq(liveFallback, base.fallback);
           if (!targetIntact || !fallbackIntact) return Promise.reject(new Error(STALE_MSG));
         }
         if (ROUTING_SCOPES.indexOf(change.scope) === -1) return Promise.reject(new Error('路由范围无效'));
@@ -1799,8 +1810,10 @@
           if (change.revision === routing.revision && !(change.base && typeof change.base === 'object')) return false;
           var route = findRoute(routing, change.scope, change.field);
           var base = change.base && typeof change.base === 'object' ? change.base : null;
-          var targetIntact = route && base && (route.target || null) === (base.target || null);
-          var fallbackIntact = !base || base.fallback == null || (route && arrayEq(route.fallback, base.fallback));
+          var liveTarget = route ? (route.target || null) : null;
+          var liveFallback = route ? route.fallback : [];
+          var targetIntact = !!base && liveTarget === (base.target || null);
+          var fallbackIntact = !base || base.fallback == null || arrayEq(liveFallback, base.fallback);
           return !targetIntact || !fallbackIntact;
         });
         if (staleGroups) return Promise.reject(new Error(STALE_MSG));
