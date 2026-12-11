@@ -261,7 +261,12 @@ test('interaction: fallback add fires once, keyboard add, move/remove and explic
   assert.match(card.querySelector('.fallback-item').textContent, /alpha,two/);
   card.querySelectorAll('.fallback-item')[1].querySelectorAll('button')[2].click();
   card.querySelector('.route-save').click(); await flush();
-  assert.deepEqual(Array.from(h.calls.find(c => c.cmd === 'routing_save').args.change.fallback), ['alpha,two']);
+  const savedChange = h.calls.find(c => c.cmd === 'routing_save').args.change;
+  assert.deepEqual(Array.from(savedChange.fallback), ['alpha,two']);
+  // The change carries the snapshot base for every slot it writes: the
+  // server rebases onto unrelated document writes using it.
+  assert.equal(savedChange.base.target, 'alpha,one');
+  assert.deepEqual(Array.from(savedChange.base.fallback), []);
 });
 
 test('usage summary shows token cache hit rate for each selected period', async () => {

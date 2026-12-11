@@ -754,8 +754,20 @@
 
     function routeChange(key, draft) {
       var parts = splitKey(key);
+      // `base` mirrors the slots this change writes, taken from the SAME
+      // snapshot the revision identifies. The server rebases the draft when
+      // an unrelated write moved the document since (revision mismatch but
+      // base values intact) and rejects naming the route key only when the
+      // same slot genuinely moved. Without base, older clients keep the
+      // whole-document rejection.
       return {
         revision: snapshot.revision,
+        base: {
+          target: canonicalTarget(snapshot, parts.scope, parts.field) || null,
+          fallback: draft.fallbackDirty
+            ? canonicalFallback(snapshot, parts.scope, parts.field)
+            : null,
+        },
         scope: parts.scope,
         field: parts.field,
         target: draft.target.trim() || null,
@@ -839,6 +851,7 @@
       if (name !== 'familyRouting' && name !== 'fallbackEnabled') return false;
       var payload = {
         revision: snapshot.revision,
+        base: { familyRouting: snapshot.familyRouting, fallbackEnabled: snapshot.fallbackEnabled },
         familyRouting: name === 'familyRouting' ? value : snapshot.familyRouting,
         fallbackEnabled: name === 'fallbackEnabled' ? value : snapshot.fallbackEnabled,
       };
@@ -1730,7 +1743,16 @@
       if (cmd === 'routing_snapshot') return delay(copy(routing));
       if (cmd === 'routing_save') {
         var change = a.change && typeof a.change === 'object' ? a.change : {};
-        if (change.revision !== routing.revision) return Promise.reject(new Error(STALE_MSG));
+        if (change.revision !== routing.revision) {
+          // Mirror the native rebase rule: the save survives a revision
+          // mismatch only when every slot it writes still holds the base
+          // value the snapshot showed.
+          var route = findRoute(routing, change.scope, change.field);
+          var base = change.base && typeof change.base === 'object' ? change.base : null;
+          var targetIntact = route && base && (route.target || null) === (base.target || null);
+          var fallbackIntact = !base || base.fallback == null || (route && arrayEq(route.fallback, base.fallback));
+          if (!targetIntact || !fallbackIntact) return Promise.reject(new Error(STALE_MSG));
+        }
         if (ROUTING_SCOPES.indexOf(change.scope) === -1) return Promise.reject(new Error('路由范围无效'));
         if (typeof change.field !== 'string' || !change.field) return Promise.reject(new Error('路由字段无效'));
         applyPreviewRoute(change);
@@ -1747,9 +1769,15 @@
           seen.add(key);
           return false;
         })) return Promise.reject(new Error('模型组修改无效'));
-        if (changes.some(function (change) { return change.revision !== routing.revision; })) {
-          return Promise.reject(new Error(STALE_MSG));
-        }
+        var staleGroups = changes.some(function (change) {
+          if (change.revision === routing.revision) return false;
+          var route = findRoute(routing, change.scope, change.field);
+          var base = change.base && typeof change.base === 'object' ? change.base : null;
+          var targetIntact = route && base && (route.target || null) === (base.target || null);
+          var fallbackIntact = !base || base.fallback == null || (route && arrayEq(route.fallback, base.fallback));
+          return !targetIntact || !fallbackIntact;
+        });
+        if (staleGroups) return Promise.reject(new Error(STALE_MSG));
         changes.forEach(function (change) {
           applyPreviewRoute(Object.assign({}, change, { field: change.field.trim() }));
         });
@@ -1757,7 +1785,13 @@
         return delay(copy(routing));
       }
       if (cmd === 'routing_flags') {
-        if (a.revision !== routing.revision) return Promise.reject(new Error(STALE_MSG));
+        if (a.revision !== routing.revision) {
+          var flagsBase = a.base && typeof a.base === 'object' ? a.base : null;
+          var flagsIntact = flagsBase
+            && routing.familyRouting === (flagsBase.familyRouting === true)
+            && routing.fallbackEnabled === (flagsBase.fallbackEnabled === true);
+          if (!flagsIntact) return Promise.reject(new Error(STALE_MSG));
+        }
         routing.familyRouting = a.familyRouting === true;
         routing.fallbackEnabled = a.fallbackEnabled === true;
         bump();

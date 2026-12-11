@@ -133,7 +133,8 @@ test("routing: save sends null fallback when untouched and empty target becomes 
   assert.equal(ipc.calls[1].cmd, "routing_save")
   assert.deepEqual(plain(ipc.calls[1].args.change), {
     revision: "rev-1", scope: "global", field: "default", target: "beta,b1", fallback: null,
-  }, "untouched fallback stays null so the server preserves it")
+    base: { target: "alpha,a1", fallback: null },
+  }, "untouched fallback stays null so the server preserves it; base mirrors the snapshot slots")
   // Server response reflects the applied change, like the real backend.
   ipc.resolve(1, bumpRev(applyRoutingChange(routingSnap(), plain(ipc.calls[1].args.change))))
   await flush()
@@ -168,7 +169,8 @@ test("routing: edited fallback list is sent; untouched target keeps canonical va
   await flush()
   assert.deepEqual(plain(ipc.calls[1].args.change), {
     revision: "rev-1", scope: "global", field: "default", target: "alpha,a1", fallback: ["alpha,a2", "beta,b1"],
-  }, "fallback order follows the move; untouched target is sent as the canonical value")
+    base: { target: "alpha,a1", fallback: ["beta,b1"] },
+  }, "fallback order follows the move; base carries the snapshot slots the change writes")
 })
 
 test("routing: move/remove bounds are safe and undo restores canonical values", async () => {
@@ -189,6 +191,46 @@ test("routing: move/remove bounds are safe and undo restores canonical values", 
   c.resetDraft(key)
   assert.deepEqual(plain(c.state().dirtyKeys), [])
   assert.deepEqual(plain(c.state().draftKeys), [], "reset removes the draft entirely")
+})
+
+test("routing: revision-rebase saves across unrelated external writes (2026-12-11 regression)", async () => {
+  // The live Rust backend bumps the whole-document revision on ANY unrelated
+  // write (gateway provider sync etc.). The save must still succeed when the
+  // route slots it writes hold the base values from the client's snapshot,
+  // and must fail naming the route key when the same slot genuinely moved.
+  const ipc = fakeInvoke()
+  const c = Q.createRoutingController({ invoke: ipc.fn })
+  c.refresh(); await flush()
+  ipc.resolve(0, routingSnap()); await flush()
+  const def = Q.routeKey("global", "default")
+
+  c.setTarget(def, "beta,b1")
+  c.saveRow(def)
+  await flush()
+  const change = ipc.calls[1].args.change
+  assert.equal(change.revision, "rev-1")
+  assert.equal(change.base.target, "alpha,a1")
+
+  // Unrelated external write: revision moved, route slot intact.
+  const drifted = { ...routingSnap(), revision: "rev-external" }
+  ipc.resolve(1, drifted)
+  await flush()
+  assert.equal(c.state().snapshot.revision, "rev-external")
+
+  c.setTarget(Q.routeKey("global", "think"), "beta,b2")
+  c.saveRow(Q.routeKey("global", "think"))
+  await flush()
+  const rebased = ipc.calls[2].args.change
+  assert.equal(rebased.revision, "rev-external", "the latest adopted revision is sent")
+  assert.equal(rebased.base.target, null, "base is taken from the snapshot the revision identifies (think has no override)")
+
+  // True same-slot conflict: server route no longer matches the base.
+  const conflicting = bumpRev(applyRoutingChange(routingSnap(), { scope: "global", field: "think", target: "alpha,z9", fallback: null, revision: "x" }))
+  ipc.reject(2, new Error("Routing draft is stale; refresh the panel and retry · global/think"))
+  await flush()
+  const s = c.state()
+  assert.match(s.saveError.message, /global\/think/, "conflict names the moved route key")
+  assert.deepEqual(plain(s.dirtyKeys).sort(), [Q.routeKey("global", "default"), Q.routeKey("global", "think")].sort(), "failed draft preserved; the drifted snapshot ignored the in-flight change so the default draft survives too")
 })
 
 test("routing: drafts survive refresh; clean drafts are dropped; conflict keeps draft and aborts queue", async () => {
@@ -301,7 +343,7 @@ test("routing: flags payload carries both flags and revision; failure keeps cano
   ipc.resolve(0, routingSnap()); await flush()
   assert.equal(c.setFlag("familyRouting", false), true)
   await flush()
-  assert.deepEqual(plain(ipc.calls[1].args), { revision: "rev-1", familyRouting: false, fallbackEnabled: true })
+  assert.deepEqual(plain(ipc.calls[1].args), { revision: "rev-1", familyRouting: false, fallbackEnabled: true, base: { familyRouting: true, fallbackEnabled: true } })
   ipc.resolve(1, { ...routingSnap(), familyRouting: false, revision: "rev-2" })
   await flush()
   assert.equal(c.state().snapshot.familyRouting, false)
@@ -333,6 +375,7 @@ test("routing: createAlias validates, drafts and saves; identical alias is rejec
   assert.equal(ipc.calls[1].cmd, "routing_save")
   assert.deepEqual(plain(ipc.calls[1].args.change), {
     revision: "rev-1", scope: "models", field: "kimi", target: "beta,b1", fallback: null,
+    base: { target: null, fallback: null },
   })
   ipc.resolve(1, bumpRev(applyRoutingChange(routingSnap(), plain(ipc.calls[1].args.change))))
   await flush()
