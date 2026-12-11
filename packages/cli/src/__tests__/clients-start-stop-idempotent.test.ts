@@ -119,6 +119,28 @@ describe("conditional client-sync writes (start/stop)", () => {
     expect(restartCase).not.toContain("disableConfiguredClientsForStop");
   });
 
+  it("a drifted config still repairs once and then stays silent (restart churn regression)", async () => {
+    // The live 2.3.2456 binary rewrites config.json on every start/restart
+    // because the unconditional write also re-serializes normalization
+    // fields. With the gate, a drifted managed:false entry repairs once and
+    // later restarts are byte-identical no-ops (incident-era isolation: two
+    // real restarts produced zero config writes and zero config-history
+    // snapshots against this shape).
+    const drifted = fixtureConfig(false);
+    delete (drifted.Clients as Record<string, Record<string, unknown>>).pi.modelAlias;
+    writeFileSync(configPath(), JSON.stringify(drifted));
+    const { enableConfiguredClientsForStart } = await loadModule();
+    await enableConfiguredClientsForStart();
+    const repaired = readFileSync(configPath(), "utf-8");
+    const written = JSON.parse(repaired);
+    expect(written.Clients.pi.managed).toBe(true);
+    expect(written.Clients.pi.modelAlias).toBeDefined();
+    const before = statSync(configPath());
+    await enableConfiguredClientsForStart();
+    expect(statSync(configPath()).mtimeMs).toBe(before.mtimeMs);
+    expect(readFileSync(configPath(), "utf-8")).toBe(repaired);
+  });
+
   it("missing config file: readConfigFile auto-creates a default and start sync resolves", async () => {
     const { enableConfiguredClientsForStart } = await loadModule();
     await expect(enableConfiguredClientsForStart()).resolves.toBeUndefined();
