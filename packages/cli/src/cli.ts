@@ -462,7 +462,15 @@ async function main() {
       console.log(`claude-code-router version: ${version}`);
       break;
     case "restart":
-      try { await disableConfiguredClientsForStop(); } catch { /* best-effort */ }
+      // Deliberately NO disable here. A restart is a transient process swap:
+      // disabling first flipped config.json (managed:false) plus every client
+      // window file for the whole restart window, and flipped it back on the
+      // enable after. Any desktop/web panel opened before the restart then
+      // held a stale config revision — routing saves failed with
+      // "Routing draft is stale" until the panel was refreshed. "ccr stop"
+      // keeps the disable (clients must fall back to official config while
+      // CCR is down); the enable below is a conditional no-op when the
+      // managed state is already current.
       await restartService();
       try { await enableConfiguredClientsForStart(); } catch { /* best-effort */ }
       break;
