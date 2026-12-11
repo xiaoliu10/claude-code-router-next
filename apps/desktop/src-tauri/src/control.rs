@@ -8,7 +8,7 @@
 //! writers still require server-side concurrency support for atomic protection.
 
 mod historical_usage;
-use crate::api::{AdminClient, TargetCatalog};
+use crate::api::{AdminClient, ConditionalSaveError, TargetCatalog};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
@@ -55,6 +55,8 @@ const ERR_FIELD: &str = "Unknown routing field";
 const ERR_ALIAS_INVALID: &str = "Invalid model alias name";
 const ERR_ALIAS_FALLBACK: &str = "Model aliases do not support fallback lists";
 const ERR_SAVE_NOT_CONFIRMED: &str = "Routing update was not confirmed by the gateway";
+const ERR_REVISION_MISSING: &str =
+    "Gateway did not report a config revision; conditional write unavailable";
 const ERR_PERIOD: &str = "Unknown usage period";
 const ERR_USAGE: &str = "Usage summary is unavailable";
 const ERR_CLIENT_INPUT: &str = "Unknown client or action";
@@ -260,6 +262,33 @@ pub struct RoutingChange {
     pub field: String,
     pub target: Option<String>,
     pub fallback: Option<Vec<String>>,
+    /// What the user actually saw when the edit started (the panel freezes
+    /// this at first edit; it can predate the revision sent with the save).
+    /// The revision digest covers the whole document, so it can never prove a
+    /// draft's slot is untouched; the base is checked for EVERY change that
+    /// carries one, regardless of whether the revision matches the live
+    /// digest. A draft is rebased when every route slot the change writes
+    /// still holds its base value; a same-slot move is a genuine conflict.
+    /// Absent (older client) keeps the conservative whole-document rule.
+    #[serde(default)]
+    pub base: Option<RouteBase>,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteBase {
+    #[serde(default)]
+    pub target: Option<String>,
+    #[serde(default)]
+    pub fallback: Option<Vec<String>>,
+}
+
+/// Base flag values for `routing_flags`, same snapshot as its revision.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct FlagsBase {
+    pub family_routing: bool,
+    pub fallback_enabled: bool,
 }
 
 // ============================== Service ==============================
@@ -315,17 +344,69 @@ impl ControlService {
     ) -> Result<RoutingSnapshot, String> {
         let client = self.client()?;
         let _write = client.write_guard().await;
-        let mut config = client.config().await?;
-        let revision = revision_of(&config);
-        if changes.iter().any(|change| change.revision != revision) {
-            return Err(ERR_STALE.into());
-        }
-        // Validate and apply every edit to the local copy before posting once.
-        let mut expected = Vec::new();
-        for change in changes {
-            expected.extend(apply_change(&mut config, change)?);
-        }
-        let verified = client.post_config_and_readback(&config).await?;
+        let attempt = |config: &mut Value| -> Result<Vec<ExpectedMutation>, String> {
+            let live_revision = revision_of(config);
+            let mut conflicts: Vec<String> = Vec::new();
+            for change in changes {
+                // The fast path (revision matches the live digest) must NOT
+                // skip the base check for drafts that carry one: a dirty draft
+                // shows its DRAFT value, not the snapshot's, so "revision ==
+                // live" does not mean the user saw the live slot value. After
+                // a refresh onto an externally-moved document, the frozen
+                // base is the only record of what the user actually saw —
+                // exactly the case the base exists for. Only base-less
+                // changes (older clients) keep the whole-document rule.
+                if change.base.is_none() && change.revision == live_revision {
+                    continue;
+                }
+                if let Some(key) = stale_conflict(config, change) {
+                    conflicts.push(key);
+                }
+            }
+            if !conflicts.is_empty() {
+                return Err(format!("{ERR_STALE} · {}", conflicts.join(", ")));
+            }
+            // Validate and apply every edit to the local copy before posting once.
+            let mut expected = Vec::new();
+            for change in changes {
+                expected.extend(apply_change(config, change)?);
+            }
+            Ok(expected)
+        };
+        // First pass: rebase check against a fresh fetch.
+        let (mut config, header_revision) = client.config_with_revision().await?;
+        let mut expected = attempt(&mut config)?;
+        // The gateway's conditional PUT rejects the write when the document
+        // changed between OUR fetch and the POST — closing the fetch→write
+        // race that a plain full-config POST cannot see (its readback only
+        // proves OUR slots landed, not that concurrent external edits
+        // survived). On a 409, re-run the conflict check against the
+        // gateway's current document: rebasable drafts still save, real
+        // conflicts report their keys, and verified slots are re-checked on
+        // the retry's readback.
+        let verified = match client
+            .put_config_and_readback(&config, header_revision.as_deref().ok_or(ERR_REVISION_MISSING)?)
+            .await
+        {
+            Ok(verified) => verified,
+            Err(ConditionalSaveError::Stale) => {
+                let (mut fresh, retry_revision) =
+                    client.config_with_revision().await?;
+                expected = attempt(&mut fresh)?;
+                config = fresh;
+                client
+                    .put_config_and_readback(
+                        &config,
+                        retry_revision.as_deref().ok_or(ERR_REVISION_MISSING)?,
+                    )
+                    .await
+                    .map_err(|error| match error {
+                        ConditionalSaveError::Stale => format!("{ERR_STALE} · document moved again during save"),
+                        ConditionalSaveError::Unconfirmed => ERR_SAVE_NOT_CONFIRMED.into(),
+                    })?
+            }
+            Err(ConditionalSaveError::Unconfirmed) => return Err(ERR_SAVE_NOT_CONFIRMED.into()),
+        };
         if !expected.iter().all(|check| check.matches(&verified)) {
             return Err(ERR_SAVE_NOT_CONFIRMED.into());
         }
@@ -337,13 +418,39 @@ impl ControlService {
         revision: String,
         family_routing: bool,
         fallback_enabled: bool,
+        base: Option<FlagsBase>,
     ) -> Result<RoutingSnapshot, String> {
         let client = self.client()?;
         let _write = client.write_guard().await;
-        let mut config = client.config().await?;
-        if revision != revision_of(&config) {
-            return Err(ERR_STALE.into());
-        }
+        let attempt = |config: &Value| -> Result<(), String> {
+            let live_revision = revision_of(config);
+            if revision == live_revision {
+                return Ok(());
+            }
+            // Flags are two document slots; the draft may rebase only when
+            // both still hold the values the panel showed (unrelated change
+            // elsewhere). A moved flag is a genuine conflict.
+            let moved = match &base {
+                None => true,
+                Some(base) => {
+                    let router = config.get("Router");
+                    let read = |key: &str| {
+                        router
+                            .and_then(|router| router.get(key))
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false)
+                    };
+                    read("enableFamilyRouting") != base.family_routing
+                        || read("enableFallback") != base.fallback_enabled
+                }
+            };
+            if moved {
+                return Err(format!("{ERR_STALE} · flags"));
+            }
+            Ok(())
+        };
+        let (mut config, header_revision) = client.config_with_revision().await?;
+        attempt(&config)?;
         let router = router_mut(&mut config)?;
         router.insert("enableFamilyRouting".into(), Value::Bool(family_routing));
         // The engine gates both family and global fallbacks with this flag.
@@ -359,7 +466,33 @@ impl ControlService {
                 value: Some(Value::Bool(fallback_enabled)),
             },
         ];
-        let verified = client.post_config_and_readback(&config).await?;
+        let verified = match client
+            .put_config_and_readback(&config, header_revision.as_deref().ok_or(ERR_REVISION_MISSING)?)
+            .await
+        {
+            Ok(verified) => verified,
+            Err(ConditionalSaveError::Stale) => {
+                // 409: re-check the two flag slots against the gateway's
+                // current document; unchanged flags rebase, moved flags
+                // report the conflict.
+                let (mut fresh, retry_revision) = client.config_with_revision().await?;
+                attempt(&fresh)?;
+                let router = router_mut(&mut fresh)?;
+                router.insert("enableFamilyRouting".into(), Value::Bool(family_routing));
+                router.insert("enableFallback".into(), Value::Bool(fallback_enabled));
+                client
+                    .put_config_and_readback(
+                        &fresh,
+                        retry_revision.as_deref().ok_or(ERR_REVISION_MISSING)?,
+                    )
+                    .await
+                    .map_err(|error| match error {
+                        ConditionalSaveError::Stale => format!("{ERR_STALE} · flags"),
+                        ConditionalSaveError::Unconfirmed => ERR_SAVE_NOT_CONFIRMED.into(),
+                    })?
+            }
+            Err(ConditionalSaveError::Unconfirmed) => return Err(ERR_SAVE_NOT_CONFIRMED.into()),
+        };
         if !expected.iter().all(|check| check.matches(&verified)) {
             return Err(ERR_SAVE_NOT_CONFIRMED.into());
         }
@@ -626,10 +759,11 @@ pub async fn routing_flags(
     revision: String,
     family_routing: bool,
     fallback_enabled: bool,
+    base: Option<FlagsBase>,
 ) -> Result<RoutingSnapshot, String> {
     crate::popup::guard(&window)?;
     service
-        .routing_flags(revision, family_routing, fallback_enabled)
+        .routing_flags(revision, family_routing, fallback_enabled, base)
         .await
 }
 
@@ -820,6 +954,65 @@ fn normalize_target(target: &Option<String>) -> Option<String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
+}
+
+/// Pointer pair (target, fallback) mirroring `routing_snapshot_from` and
+/// `apply_change` for one route slot; `None` for an unknown scope (the change
+/// cannot be proven safe to rebase). The models scope has no fallback slot.
+fn route_pointers(scope: &str, field: &str) -> Option<(String, Option<String>)> {
+    if scope == "global" {
+        Some((format!("/Router/{field}"), Some(format!("/fallback/{field}"))))
+    } else if scope == "models" {
+        Some((format!("/Router/models/{}", pointer_part(field)), None))
+    } else if FAMILIES.contains(&scope) {
+        Some((
+            format!("/Router/families/{scope}/{field}"),
+            Some(format!("/Router/families/{scope}/fallback/{field}")),
+        ))
+    } else {
+        None
+    }
+}
+
+/// Why a mismatched-revision change cannot be rebased: returns the route key
+/// when any slot the change writes moved on the server since the client's
+/// snapshot. Changes without a base always conflict (older clients keep the
+/// whole-document rule).
+fn stale_conflict(config: &Value, change: &RoutingChange) -> Option<String> {
+    let key = format!("{}/{}", change.scope, change.field.trim());
+    // No base (older client): cannot prove the route is intact — conflict.
+    let Some(base) = change.base.as_ref() else {
+        return Some(key);
+    };
+    let (target_pointer, fallback_pointer) = route_pointers(&change.scope, change.field.trim())?;
+    let live_target = normalize_target(
+        &config
+            .pointer(&target_pointer)
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+    );
+    if live_target != normalize_target(&base.target) {
+        return Some(key);
+    }
+    match (&change.fallback, &base.fallback) {
+        (Some(_), Some(base_entries)) => {
+            let live_entries = match &fallback_pointer {
+                Some(pointer) => string_list(config, pointer),
+                // Models aliases never carry a fallback; the snapshot's empty
+                // list is the only sane base. A non-empty base cannot match.
+                None => Vec::new(),
+            };
+            if live_entries != *base_entries {
+                Some(key)
+            } else {
+                None
+            }
+        }
+        // The change writes a fallback but the client sent no base list for it
+        // — unverifiable, conservative conflict.
+        (Some(_), None) => Some(key),
+        (None, _) => None,
+    }
 }
 
 fn normalized_fallback(change: &RoutingChange) -> Option<Vec<String>> {
@@ -1513,6 +1706,16 @@ mod tests {
             .unwrap_or_else(|| panic!("missing route {scope}/{field}"))
     }
 
+    /// A mock whose GET /api/config replies carry a gateway-shaped (64-hex)
+    /// config-revision header — `config_with_revision` validates the format,
+    /// so the desktop-local `rev-…` FNV digest cannot stand in for it. The
+    /// header value itself is opaque to the code under test: conflict checks
+    /// recompute the digest from the fetched document.
+    fn config_mock(replies: Vec<(u16, String)>, _revision_source: &Value) -> crate::api::mock::Mock {
+        crate::api::mock::Mock::with_config_revision(replies, Some(HEX_REVISION))
+    }
+    const HEX_REVISION: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
     fn serialized(value: &impl Serialize) -> String {
         serde_json::to_string(value).unwrap()
     }
@@ -1572,6 +1775,7 @@ mod tests {
             let expected = apply_change(
                 &mut cfg,
                 &RoutingChange {
+            base: None,
                     revision: String::new(),
                     scope: scope.into(),
                     field: "think".into(),
@@ -1595,6 +1799,7 @@ mod tests {
         let checks = apply_change(
             &mut cfg,
             &RoutingChange {
+            base: None,
                 revision: String::new(),
                 scope: "models".into(),
                 field: "custom/fast~v2".into(),
@@ -1636,14 +1841,18 @@ mod tests {
         let original = config();
         let mut expected = original.clone();
         expected["Router"]["webSearch"] = json!("alpha,two");
-        let mock = Mock::new(vec![
-            response(original.clone()),
-            response(json!({ "success": true })),
-            response(expected.clone()),
-        ]);
+        let mock = config_mock(
+            vec![
+                response(original.clone()),
+                response(json!({ "success": true })),
+                response(expected.clone()),
+            ],
+            &original,
+        );
         let service = ControlService::new(Some(mock.client()));
         let snapshot = service
             .routing_save(RoutingChange {
+            base: None,
                 revision: revision_of(&original),
                 scope: "global".into(),
                 field: "webSearch".into(),
@@ -1659,15 +1868,18 @@ mod tests {
         assert_eq!(snapshot.revision, revision_of(&expected));
         let requests = mock.finish().await;
         assert_eq!(requests.len(), 3);
-        assert!(requests[1].starts_with("POST /api/config "));
-        let posted: Value =
+        assert!(requests[1].starts_with("PUT /api/config "));
+        let envelope: Value =
             serde_json::from_str(requests[1].split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert!(envelope.get("revision").and_then(Value::as_str).is_some());
+        let posted = envelope["config"].clone();
         // Unrelated raw fields (placeholders, unknown keys) preserved verbatim.
         assert_eq!(posted, expected);
     }
 
     fn group_change(revision: &str, scope: &str, field: &str, target: &str) -> RoutingChange {
         RoutingChange {
+            base: None,
             revision: revision.into(),
             scope: scope.into(),
             field: field.into(),
@@ -1692,11 +1904,14 @@ mod tests {
         ];
         for readback in [expected.clone(), original.clone()] {
             let confirmed = readback == expected;
-            let mock = Mock::new(vec![
-                response(original.clone()),
-                response(json!({"success": true})),
-                response(readback),
-            ]);
+            let mock = config_mock(
+                vec![
+                    response(original.clone()),
+                    response(json!({"success": true})),
+                    response(readback),
+                ],
+                &original,
+            );
             let service = ControlService::new(Some(mock.client()));
             let result = service.routing_save_groups(changes.clone()).await;
             if confirmed {
@@ -1706,11 +1921,489 @@ mod tests {
             }
             let requests = mock.finish().await;
             assert_eq!(requests.len(), 3);
-            assert!(requests[1].starts_with("POST /api/config "));
-            let posted: Value =
+            assert!(requests[1].starts_with("PUT /api/config "));
+            let envelope: Value =
                 serde_json::from_str(requests[1].split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert!(envelope.get("revision").and_then(Value::as_str).is_some());
+            let posted = envelope["config"].clone();
             assert_eq!(posted, expected);
         }
+    }
+
+    // ==================== revision-rebase (2026-12-11 regression) ====================
+    // The revision digest covers the whole document, so ANY unrelated write
+    // (gateway provider sync, another panel) between snapshot and save used to
+    // hard-fail the save with "Routing draft is stale". A restart-time client
+    // sync flipped Clients.*.managed on every ccr restart, making this the
+    // common case. The save must rebase when the route slots it writes still
+    // hold the client's base values, and fail naming the key only when the
+    // same slot genuinely moved.
+
+    fn base_for(config: &Value, scope: &str, field: &str) -> RouteBase {
+        let pointers = route_pointers(scope, field).expect("test route pointers");
+        RouteBase {
+            target: config
+                .pointer(&pointers.0)
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            fallback: pointers
+                .1
+                .map(|pointer| string_list(config, &pointer)),
+        }
+    }
+
+    #[tokio::test]
+    async fn save_rebases_when_only_unrelated_slots_moved() {
+        let original = config();
+        let stale_revision = revision_of(&original);
+        // External write: an unrelated provider edit elsewhere in the document.
+        let mut live = original.clone();
+        live["Providers"][0]["api_key"] = json!("${UPSTREAM_ROTATED}");
+        assert_ne!(revision_of(&live), stale_revision);
+
+        let mut expected = live.clone();
+        expected["Router"]["families"]["opus"]["think"] = json!("alpha,one");
+        let mock = config_mock(
+            vec![
+                response(live.clone()),
+                response(json!({ "success": true })),
+                response(expected.clone()),
+            ],
+            &live,
+        );
+        let service = ControlService::new(Some(mock.client()));
+        let snapshot = service
+            .routing_save(RoutingChange {
+                base: Some(RouteBase {
+                    target: Some("alpha,two".into()),
+                    fallback: None,
+                }),
+                revision: stale_revision.clone(),
+                scope: "opus".into(),
+                field: "think".into(),
+                target: Some("alpha,one".into()),
+                fallback: None,
+            })
+            .await
+            .expect("unrelated external change must rebase, not fail");
+        assert_eq!(snapshot.revision, revision_of(&expected));
+        let requests = mock.finish().await;
+        assert_eq!(requests.len(), 3);
+        let envelope: Value =
+            serde_json::from_str(requests[1].split_once("\r\n\r\n").unwrap().1).unwrap();
+        let posted = envelope["config"].clone();
+        // The rebased write carries the external mutation too.
+        assert_eq!(
+            posted.pointer("/Providers/0/api_key"),
+            Some(&json!("${UPSTREAM_ROTATED}"))
+        );
+        assert_eq!(
+            posted.pointer("/Router/families/opus/think"),
+            Some(&json!("alpha,one"))
+        );
+    }
+
+    #[tokio::test]
+    async fn save_conflict_names_the_moved_route_key() {
+        let original = config();
+        let stale_revision = revision_of(&original);
+        // External write took over the SAME route slot the draft edits.
+        let mut live = original.clone();
+        live["Router"]["families"]["opus"]["think"] = json!("beta,three");
+        let mock = config_mock(vec![response(live.clone())], &live);
+        let service = ControlService::new(Some(mock.client()));
+        let error = service
+            .routing_save(RoutingChange {
+                base: Some(base_for(&original, "opus", "think")),
+                revision: stale_revision.clone(),
+                scope: "opus".into(),
+                field: "think".into(),
+                target: Some("alpha,one".into()),
+                fallback: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(error.starts_with(ERR_STALE), "{error}");
+        assert!(error.contains("opus/think"), "{error}");
+        assert_eq!(mock.finish().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn save_conflict_covers_fallback_slots_and_order() {
+        let original = config();
+        let stale_revision = revision_of(&original);
+        // External write reordered the fallback list the draft also rewrites.
+        let mut live = original.clone();
+        live["Router"]["families"]["opus"]["fallback"]["think"] = json!(["alpha,two", "alpha,one"]);
+        let mock = config_mock(vec![response(live.clone())], &live);
+        let service = ControlService::new(Some(mock.client()));
+        let error = service
+            .routing_save(RoutingChange {
+                base: Some(base_for(&original, "opus", "think")),
+                revision: stale_revision.clone(),
+                scope: "opus".into(),
+                field: "think".into(),
+                target: Some("alpha,one".into()),
+                fallback: Some(vec!["alpha,one".into(), "alpha,two".into()]),
+            })
+            .await
+            .unwrap_err();
+        assert!(error.contains("opus/think"), "{error}");
+        assert!(error.contains("opus/think"), "{error}");
+
+        // Same-route fallback with an UNCHANGED list rebases fine.
+        let live_untouched = original.clone();
+        let mut expected = original.clone();
+        expected["Router"]["families"]["opus"]["think"] = json!("alpha,one");
+        expected["Router"]["families"]["opus"]["fallback"]["think"] = json!(["alpha,one", "alpha,two"]);
+        let mock = config_mock(
+            vec![
+                response(live_untouched),
+                response(json!({ "success": true })),
+                response(expected.clone()),
+            ],
+            &original,
+        );
+        let service = ControlService::new(Some(mock.client()));
+        let snapshot = service
+            .routing_save(RoutingChange {
+                base: Some(base_for(&original, "opus", "think")),
+                revision: stale_revision.clone(),
+                scope: "opus".into(),
+                field: "think".into(),
+                target: Some("alpha,one".into()),
+                fallback: Some(vec!["alpha,one".into(), "alpha,two".into()]),
+            })
+            .await
+            .expect("unchanged slots must rebase");
+        assert_eq!(snapshot.revision, revision_of(&expected));
+        assert_eq!(mock.finish().await.len(), 3);
+    }
+
+    // ==================== conditional PUT: fetch→write race closure ====================
+    // The gateway rejects the write when the document changed between OUR
+    // fetch and the write (409). A rebasable draft must then re-check against
+    // the gateway's CURRENT document and save; a draft whose slot was also
+    // moved in that window must report the conflict instead of silently
+    // overwriting the concurrent edit.
+
+    #[tokio::test]
+    async fn conditional_put_rebases_after_interleaved_external_write() {
+        let original = config();
+        let stale_revision = revision_of(&original);
+        let mut snapshot_doc = original.clone();
+        snapshot_doc["Providers"][0]["api_key"] = json!("snapshot-time");
+        // What the gateway holds by the time our write lands: ANOTHER external
+        // edit after our snapshot fetch.
+        let mut live = original.clone();
+        live["Providers"][0]["api_key"] = json!("interleaved");
+        let mut expected = live.clone();
+        expected["Router"]["families"]["opus"]["think"] = json!("alpha,one");
+        let mock = config_mock(
+            vec![
+                response(snapshot_doc.clone()),          // GET /api/config (snapshot fetch)
+                (409, json!({"success": false}).to_string()), // PUT rejected: doc moved
+                response(live.clone()),                  // GET /api/config (retry fetch)
+                response(json!({ "success": true })),    // PUT accepted
+                response(expected.clone()),              // readback
+            ],
+            &original,
+        );
+        let service = ControlService::new(Some(mock.client()));
+        let snapshot = service
+            .routing_save(RoutingChange {
+                base: Some(RouteBase {
+                    target: Some("alpha,two".into()),
+                    fallback: None,
+                }),
+                revision: stale_revision,
+                scope: "opus".into(),
+                field: "think".into(),
+                target: Some("alpha,one".into()),
+                fallback: None,
+            })
+            .await
+            .expect("rebasable draft must survive the interleaved write");
+        assert_eq!(snapshot.revision, revision_of(&expected));
+        let requests = mock.finish().await;
+        assert_eq!(requests.len(), 5);
+        let envelope: Value =
+            serde_json::from_str(requests[3].split_once("\r\n\r\n").unwrap().1).unwrap();
+        let posted = envelope["config"].clone();
+        // The retried write carries the INTERLEAVED external edit, not the
+        // stale snapshot one.
+        assert_eq!(
+            posted.pointer("/Providers/0/api_key"),
+            Some(&json!("interleaved"))
+        );
+    }
+
+    #[tokio::test]
+    async fn conditional_put_conflict_with_same_slot_move_reports_conflict() {
+        let original = config();
+        let stale_revision = revision_of(&original);
+        let mut snapshot_doc = original.clone();
+        snapshot_doc["Providers"][0]["api_key"] = json!("snapshot-time");
+        // The interleaved edit moved the SAME slot the draft writes.
+        let mut live = original.clone();
+        live["Router"]["families"]["opus"]["think"] = json!("beta,three");
+        let mock = config_mock(
+            vec![
+                response(snapshot_doc.clone()),
+                (409, json!({"success": false}).to_string()),
+                response(live.clone()),
+            ],
+            &original,
+        );
+        let service = ControlService::new(Some(mock.client()));
+        let error = service
+            .routing_save(RoutingChange {
+                base: Some(RouteBase {
+                    target: Some("alpha,two".into()),
+                    fallback: None,
+                }),
+                revision: stale_revision,
+                scope: "opus".into(),
+                field: "think".into(),
+                target: Some("alpha,one".into()),
+                fallback: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(error.contains("opus/think"), "{error}");
+        assert_eq!(mock.finish().await.len(), 3);
+    }
+
+    // ==================== revision == live must STILL consult the base ====================
+    // MAJOR-1 (run 24575e7f): the old `revision == live_revision { continue; }`
+    // fast path skipped the base check. A dirty draft shows its DRAFT value, so
+    // revision equality never proves the user saw the live slot value. After a
+    // refresh onto an externally moved document the save's revision equals live
+    // and the frozen base is the only record of what the user saw. These drive
+    // the REAL controller (not a hand-computed mirror) so restoring the fast
+    // path fails them.
+
+    #[tokio::test]
+    async fn revision_equal_to_live_still_conflicts_when_base_slot_moved() {
+        let mut live = config();
+        live["Router"]["families"]["opus"]["think"] = json!("beta,three");
+        let live_revision = revision_of(&live);
+        let mock = config_mock(vec![response(live.clone())], &live);
+        let service = ControlService::new(Some(mock.client()));
+        let error = service
+            .routing_save(RoutingChange {
+                base: Some(RouteBase {
+                    target: Some("alpha,two".into()),
+                    fallback: None,
+                }),
+                revision: live_revision,
+                scope: "opus".into(),
+                field: "think".into(),
+                target: Some("alpha,one".into()),
+                fallback: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(error.starts_with(ERR_STALE), "{error}");
+        assert!(error.contains("opus/think"), "{error}");
+        // Rejected before any write: only the snapshot GET happened.
+        assert_eq!(mock.finish().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn revision_equal_to_live_with_intact_base_saves_normally() {
+        let live = config();
+        let live_revision = revision_of(&live);
+        let mut expected = live.clone();
+        expected["Router"]["families"]["opus"]["think"] = json!("alpha,one");
+        let mock = config_mock(
+            vec![
+                response(live.clone()),
+                response(json!({ "success": true })),
+                response(expected.clone()),
+            ],
+            &live,
+        );
+        let service = ControlService::new(Some(mock.client()));
+        let snapshot = service
+            .routing_save(RoutingChange {
+                base: Some(RouteBase {
+                    target: Some("alpha,two".into()),
+                    fallback: None,
+                }),
+                revision: live_revision,
+                scope: "opus".into(),
+                field: "think".into(),
+                target: Some("alpha,one".into()),
+                fallback: None,
+            })
+            .await
+            .expect("intact base at equal revision must save, not over-reject");
+        assert_eq!(snapshot.revision, revision_of(&expected));
+        assert_eq!(mock.finish().await.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn revision_equal_to_live_creates_a_new_alias_with_null_base() {
+        // A brand-new models alias has no live slot; its null base target must
+        // match the absent slot (mirrors the preview fake fix, MAJOR-A).
+        let live = config();
+        let live_revision = revision_of(&live);
+        let mut expected = live.clone();
+        expected["Router"]["models"]["brand-new"] = json!("alpha,one");
+        let mock = config_mock(
+            vec![
+                response(live.clone()),
+                response(json!({ "success": true })),
+                response(expected.clone()),
+            ],
+            &live,
+        );
+        let service = ControlService::new(Some(mock.client()));
+        let snapshot = service
+            .routing_save(RoutingChange {
+                base: Some(RouteBase {
+                    target: None,
+                    fallback: None,
+                }),
+                revision: live_revision,
+                scope: "models".into(),
+                field: "brand-new".into(),
+                target: Some("alpha,one".into()),
+                fallback: None,
+            })
+            .await
+            .expect("new alias creation must not be rejected as stale");
+        assert_eq!(
+            route(&snapshot, "models", "brand-new").target.as_deref(),
+            Some("alpha,one")
+        );
+        assert_eq!(mock.finish().await.len(), 3);
+    }
+
+    // ==================== ERR_REVISION_MISSING (older gateways) ====================
+    // Mirrors general.rs missing_or_invalid_gateway_revision_blocks_writes: a
+    // gateway without a valid 64-hex config-revision header cannot support the
+    // conditional write, so routing saves hard-fail instead of silently
+    // degrading to the overwrite-prone unconditional POST.
+
+    #[tokio::test]
+    async fn missing_or_invalid_gateway_revision_blocks_routing_writes() {
+        let original = config();
+        let change = RoutingChange {
+            base: Some(RouteBase {
+                target: Some("alpha,two".into()),
+                fallback: None,
+            }),
+            revision: revision_of(&original),
+            scope: "opus".into(),
+            field: "think".into(),
+            target: Some("alpha,one".into()),
+            fallback: None,
+        };
+        for revision in [None, Some("malformed")] {
+            let mock = crate::api::mock::Mock::with_config_revision(
+                vec![response(original.clone())],
+                revision,
+            );
+            let service = ControlService::new(Some(mock.client()));
+            let error = service.routing_save(change.clone()).await.unwrap_err();
+            assert!(error.contains("revision"), "{error}");
+            assert_eq!(mock.finish().await.len(), 1);
+
+            let mock = crate::api::mock::Mock::with_config_revision(
+                vec![response(original.clone())],
+                revision,
+            );
+            let service = ControlService::new(Some(mock.client()));
+            let error = service
+                .routing_flags(revision_of(&original), false, false, None)
+                .await
+                .unwrap_err();
+            assert!(error.contains("revision"), "{error}");
+            assert_eq!(mock.finish().await.len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn save_without_base_keeps_whole_document_rejection() {
+        let original = config();
+        let stale_revision = revision_of(&original);
+        let mut live = original.clone();
+        live["Providers"][0]["api_key"] = json!("whatever");
+        let mock = Mock::new(vec![response(live)]);
+        let service = ControlService::new(Some(mock.client()));
+        let error = service
+            .routing_save(RoutingChange {
+                base: None,
+                revision: stale_revision.clone(),
+                scope: "global".into(),
+                field: "webSearch".into(),
+                target: Some("alpha,one".into()),
+                fallback: None,
+            })
+            .await
+            .unwrap_err();
+        // Older clients keep the rejection, now naming the unverifiable key.
+        assert!(error.starts_with(ERR_STALE), "{error}");
+        assert!(error.contains("global/webSearch"), "{error}");
+        assert_eq!(mock.finish().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn flags_rebase_on_unrelated_change_and_conflict_on_moved_flag() {
+        let original = config();
+        let stale_revision = revision_of(&original);
+        let mut live = original.clone();
+        live["Providers"][0]["api_key"] = json!("rotated");
+        let mut expected = live.clone();
+        expected["Router"]["enableFamilyRouting"] = json!(false);
+        expected["Router"]["enableFallback"] = json!(false);
+        let mock = config_mock(
+            vec![
+                response(live.clone()),
+                response(json!({ "success": true })),
+                response(expected.clone()),
+            ],
+            &live,
+        );
+        let service = ControlService::new(Some(mock.client()));
+        let snapshot = service
+            .routing_flags(
+                stale_revision.clone(),
+                false,
+                false,
+                Some(FlagsBase {
+                    family_routing: true,
+                    fallback_enabled: false,
+                }),
+            )
+            .await
+            .expect("flags rebase onto unrelated external change");
+        assert_eq!(snapshot.revision, revision_of(&expected));
+        let requests = mock.finish().await;
+        assert_eq!(requests.len(), 3);
+
+        // A flag the panel did not see move is a real conflict.
+        let mut moved = original.clone();
+        moved["Router"]["enableFallback"] = json!(false);
+        let mock = config_mock(vec![response(moved.clone())], &moved);
+        let service = ControlService::new(Some(mock.client()));
+        let error = service
+            .routing_flags(
+                stale_revision.clone(),
+                false,
+                false,
+                Some(FlagsBase {
+                    family_routing: true,
+                    fallback_enabled: true,
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.starts_with(ERR_STALE), "{error}");
+        assert!(error.contains("flags"), "{error}");
+        assert_eq!(mock.finish().await.len(), 1);
     }
 
     #[tokio::test]
@@ -1760,14 +2453,18 @@ mod tests {
         let original = config();
         let mut expected = original.clone();
         expected["Router"]["families"]["opus"]["fallback"]["webSearch"] = json!(["alpha,one"]);
-        let mock = Mock::new(vec![
-            response(original.clone()),
-            response(json!({ "success": true })),
-            response(expected.clone()),
-        ]);
+        let mock = config_mock(
+            vec![
+                response(original.clone()),
+                response(json!({ "success": true })),
+                response(expected.clone()),
+            ],
+            &original,
+        );
         let service = ControlService::new(Some(mock.client()));
         let snapshot = service
             .routing_save(RoutingChange {
+            base: None,
                 revision: revision_of(&original),
                 scope: "opus".into(),
                 field: "webSearch".into(),
@@ -1791,6 +2488,7 @@ mod tests {
         let service = ControlService::new(Some(mock.client()));
         let error = service
             .routing_save(RoutingChange {
+            base: None,
                 revision: "rev-deadbeefdeadbeef".into(),
                 scope: "global".into(),
                 field: "webSearch".into(),
@@ -1813,6 +2511,7 @@ mod tests {
             let service = ControlService::new(Some(mock.client()));
             let error = service
                 .routing_save(RoutingChange {
+            base: None,
                     revision: revision_of(&config()),
                     scope: "global".into(),
                     field: "webSearch".into(),
@@ -1850,6 +2549,7 @@ mod tests {
             let service = ControlService::new(Some(mock.client()));
             assert!(service
                 .routing_save(RoutingChange {
+            base: None,
                     revision: "rev-1".into(),
                     scope: scope.into(),
                     field: field.into(),
@@ -1877,14 +2577,18 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("fallback");
-        let mock = Mock::new(vec![
-            response(original.clone()),
-            response(json!({ "success": true })),
-            response(after_post.clone()),
-        ]);
+        let mock = config_mock(
+            vec![
+                response(original.clone()),
+                response(json!({ "success": true })),
+                response(after_post.clone()),
+            ],
+            &original,
+        );
         let service = ControlService::new(Some(mock.client()));
         let snapshot = service
             .routing_save(RoutingChange {
+            base: None,
                 revision: revision_of(&original),
                 scope: "opus".into(),
                 field: "think".into(),
@@ -1918,22 +2622,26 @@ mod tests {
         let mut expected = original.clone();
         expected["Router"]["enableFamilyRouting"] = json!(false);
         expected["Router"]["enableFallback"] = json!(false);
-        let mock = Mock::new(vec![
-            response(original.clone()),
-            response(json!({ "success": true })),
-            response(expected.clone()),
-        ]);
+        let mock = config_mock(
+            vec![
+                response(original.clone()),
+                response(json!({ "success": true })),
+                response(expected.clone()),
+            ],
+            &original,
+        );
         let service = ControlService::new(Some(mock.client()));
         let snapshot = service
-            .routing_flags(revision_of(&original), false, false)
+            .routing_flags(revision_of(&original), false, false, None)
             .await
             .unwrap();
         assert!(!snapshot.family_routing);
         assert!(!snapshot.fallback_enabled);
         let requests = mock.finish().await;
         assert_eq!(requests.len(), 3);
-        let posted: Value =
+        let envelope: Value =
             serde_json::from_str(requests[1].split_once("\r\n\r\n").unwrap().1).unwrap();
+        let posted = envelope["config"].clone();
         assert_eq!(posted.get("fallback"), original.get("fallback"));
         assert_eq!(
             posted.pointer("/Router/families"),
@@ -1952,7 +2660,7 @@ mod tests {
         let mock = Mock::new(vec![response(original.clone())]);
         let service = ControlService::new(Some(mock.client()));
         assert!(service
-            .routing_flags("rev-0000000000000000".into(), true, true)
+            .routing_flags("rev-0000000000000000".into(), true, true, None)
             .await
             .is_err());
         assert_eq!(mock.finish().await.len(), 1);

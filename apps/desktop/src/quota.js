@@ -635,6 +635,12 @@
         else if (!draft.fallbackDirty) {
           var parts = splitKey(key);
           draft.fallback = canonicalFallback(snapshot, parts.scope, parts.field);
+          // The displayed fallback now tracks the adopted live list, so the
+          // edit base must track it too: the user's next fallback edit starts
+          // from what they currently SEE, not from a stale frozen list. Without
+          // this, the first fallback edit after a refresh that moved the list
+          // spuriously conflicts against the pre-refresh base.
+          draft.editBaseFallback = draft.fallback.slice();
         }
       });
     }
@@ -647,6 +653,14 @@
         target: canonicalTarget(snapshot, parts.scope, parts.field),
         fallback: canonicalFallback(snapshot, parts.scope, parts.field),
         fallbackDirty: false,
+        // The edit base is FROZEN at first edit and survives refreshes and
+        // other saves: it records what the user actually saw when the edit
+        // started, so the server can still detect that someone else moved
+        // this very slot since then. Deriving the base from the latest
+        // snapshot instead would silently adopt another writer's value as
+        // "what the user saw" and let the next save overwrite it.
+        editBaseTarget: canonicalTarget(snapshot, parts.scope, parts.field) || null,
+        editBaseFallback: canonicalFallback(snapshot, parts.scope, parts.field),
       };
       drafts.set(key, d);
       return d;
@@ -752,10 +766,37 @@
       return { ok: true };
     }
 
+    // After a draft's own save is CONFIRMED by the server, the saved values
+    // become "the last state the user authored": re-anchor the frozen edit
+    // base to them. A draft that survives its own save (user typed during the
+    // in-flight request) would otherwise carry a base predating its own
+    // written value, turning the next save into a spurious conflict.
+    function reanchorDraft(key, change) {
+      var d = drafts.get(key);
+      if (!d) return;
+      d.editBaseTarget = change.target || '';
+      if (change.fallback !== null) {
+        d.editBaseFallback = change.fallback.slice();
+        d.fallbackDirty = true;
+      }
+    }
+
     function routeChange(key, draft) {
       var parts = splitKey(key);
+      // `base` mirrors the slots this change writes, taken from the edit
+      // base frozen at first edit (NOT the latest snapshot: after a refresh
+      // or another save that would silently adopt another writer's value as
+      // "what the user saw", and the next save would overwrite it). The
+      // server rebases the draft when an unrelated write moved the document
+      // since, and rejects naming the route key only when the same slot
+      // genuinely moved since the user started editing. Without base, older
+      // clients keep the whole-document rejection.
       return {
         revision: snapshot.revision,
+        base: {
+          target: draft.editBaseTarget,
+          fallback: draft.fallbackDirty ? draft.editBaseFallback : null,
+        },
         scope: parts.scope,
         field: parts.field,
         target: draft.target.trim() || null,
@@ -777,6 +818,7 @@
         keys.forEach(function (key, index) {
           var draft = drafts.get(key);
           if (draft && draft.target === targets[index]) draft.target = changes[index].target || '';
+          reanchorDraft(key, changes[index]);
         });
         adopt(response);
         savingGroups = false;
@@ -808,6 +850,7 @@
         var currentDraft = drafts.get(key);
         // Normalize only the submitted target; newer typing remains a draft.
         if (currentDraft && currentDraft.target === submittedTarget) currentDraft.target = change.target || '';
+        reanchorDraft(key, change);
         adopt(resp);
         if (isClean(key)) {
           drafts.delete(key);
@@ -839,6 +882,7 @@
       if (name !== 'familyRouting' && name !== 'fallbackEnabled') return false;
       var payload = {
         revision: snapshot.revision,
+        base: { familyRouting: snapshot.familyRouting, fallbackEnabled: snapshot.fallbackEnabled },
         familyRouting: name === 'familyRouting' ? value : snapshot.familyRouting,
         fallbackEnabled: name === 'fallbackEnabled' ? value : snapshot.fallbackEnabled,
       };
@@ -1730,7 +1774,22 @@
       if (cmd === 'routing_snapshot') return delay(copy(routing));
       if (cmd === 'routing_save') {
         var change = a.change && typeof a.change === 'object' ? a.change : {};
-        if (change.revision !== routing.revision) return Promise.reject(new Error(STALE_MSG));
+        if (change.revision !== routing.revision || (change.base && typeof change.base === 'object')) {
+          // Mirror the native rule: EVERY change carrying a base is checked
+          // against the live slots (the fast path only applies to base-less
+          // changes), because a dirty draft shows its draft value — revision
+          // equality does not prove the user saw the live slot value.
+          var route = findRoute(routing, change.scope, change.field);
+          var base = change.base && typeof change.base === 'object' ? change.base : null;
+          // An absent slot reads as null target / empty fallback, mirroring the
+          // native stale_conflict: a brand-new alias has no route yet and its
+          // null base target matches the absent slot (creation must succeed).
+          var liveTarget = route ? (route.target || null) : null;
+          var liveFallback = route ? route.fallback : [];
+          var targetIntact = !!base && liveTarget === (base.target || null);
+          var fallbackIntact = !base || base.fallback == null || arrayEq(liveFallback, base.fallback);
+          if (!targetIntact || !fallbackIntact) return Promise.reject(new Error(STALE_MSG));
+        }
         if (ROUTING_SCOPES.indexOf(change.scope) === -1) return Promise.reject(new Error('路由范围无效'));
         if (typeof change.field !== 'string' || !change.field) return Promise.reject(new Error('路由字段无效'));
         applyPreviewRoute(change);
@@ -1747,9 +1806,17 @@
           seen.add(key);
           return false;
         })) return Promise.reject(new Error('模型组修改无效'));
-        if (changes.some(function (change) { return change.revision !== routing.revision; })) {
-          return Promise.reject(new Error(STALE_MSG));
-        }
+        var staleGroups = changes.some(function (change) {
+          if (change.revision === routing.revision && !(change.base && typeof change.base === 'object')) return false;
+          var route = findRoute(routing, change.scope, change.field);
+          var base = change.base && typeof change.base === 'object' ? change.base : null;
+          var liveTarget = route ? (route.target || null) : null;
+          var liveFallback = route ? route.fallback : [];
+          var targetIntact = !!base && liveTarget === (base.target || null);
+          var fallbackIntact = !base || base.fallback == null || arrayEq(liveFallback, base.fallback);
+          return !targetIntact || !fallbackIntact;
+        });
+        if (staleGroups) return Promise.reject(new Error(STALE_MSG));
         changes.forEach(function (change) {
           applyPreviewRoute(Object.assign({}, change, { field: change.field.trim() }));
         });
@@ -1757,7 +1824,13 @@
         return delay(copy(routing));
       }
       if (cmd === 'routing_flags') {
-        if (a.revision !== routing.revision) return Promise.reject(new Error(STALE_MSG));
+        if (a.revision !== routing.revision) {
+          var flagsBase = a.base && typeof a.base === 'object' ? a.base : null;
+          var flagsIntact = flagsBase
+            && routing.familyRouting === (flagsBase.familyRouting === true)
+            && routing.fallbackEnabled === (flagsBase.fallbackEnabled === true);
+          if (!flagsIntact) return Promise.reject(new Error(STALE_MSG));
+        }
         routing.familyRouting = a.familyRouting === true;
         routing.fallbackEnabled = a.fallbackEnabled === true;
         bump();
@@ -3335,7 +3408,29 @@
 
     // Charts are plain divs; per-bar sizes go through CSSOM writes because the
     // CSP (style-src 'self') blocks inline style attributes.
-    function buildDayChart(rows, compact) {
+    // Day-chart totals: the exact effective-input+output total when the whole
+  // day is accountable; otherwise the confirmable covered subset, marked with
+  // " *" and a coverage note (same convention as the detail tables and the web
+  // console). Marking follows the SOURCE of the displayed number, never the
+  // mere presence of an unknown-caliber record.
+  function dayDisplay(row) {
+    var total = rowTotalTokens(row);
+    if (total !== null) {
+      return { total: total, partial: false, input: cacheMissInputTokens(row),
+        read: row.cacheReadTokens, output: row.outputTokens,
+        note: null };
+    }
+    var partial = partialRowTokens(row);
+    if (partial) {
+      return { total: partial.total, partial: true, input: partial.miss,
+        read: partial.read, output: partial.output,
+        note: '部分覆盖 ' + formatInt(partial.requests) + ' / ' + formatInt(partial.success) + ' 次成功请求，仅统计口径可确认的子集' };
+    }
+    return { total: null, partial: false, input: null, read: row.cacheReadTokens,
+      output: row.outputTokens, note: null };
+  }
+
+  function buildDayChart(rows, compact) {
       var card = el('div', 'usage-card');
       card.appendChild(el('div', 'usage-title', '每日用量（有效输入 + 输出）'));
       var days = (Array.isArray(rows) ? rows : []).slice().sort(function (a, b) {
@@ -3347,17 +3442,18 @@
       }
       if (days.length === 1) {
         var day = days[0];
+        var shown = dayDisplay(day);
         var single = el('div', 'usage-day-summary');
         single.appendChild(el('div', 'usage-day-date', String(day.name)));
-        var singleTotal = rowTotalTokens(day);
-        var totalValue = el('div', 'usage-day-total', (formatCompact(singleTotal) || '—') + ' tokens');
-        if (singleTotal !== null) totalValue.title = formatInt(singleTotal) + ' tokens';
+        var totalValue = el('div', 'usage-day-total', (formatCompact(shown.total) || '—') + (shown.partial ? ' *' : '') + ' tokens');
+        if (shown.total !== null) totalValue.title = (shown.note ? shown.note + ' · ' : '') + formatInt(shown.total) + ' tokens';
         single.appendChild(totalValue);
-        single.appendChild(el('div', 'usage-day-caption', '当日总量 · 有效输入 + 输出'));
+        single.appendChild(el('div', 'usage-day-caption', '当日总量 · 有效输入 + 输出' + (shown.partial ? '（部分记录）' : '')));
         card.appendChild(single);
         return card;
       }
-      var totals = days.map(function (d) { return rowTotalTokens(d); });
+      var shown = days.map(dayDisplay);
+      var totals = shown.map(function (d) { return d.total; });
       var max = Math.max.apply(null, totals.map(function (v) { return v === null ? 0 : v; }));
       var chart = el('div', compact ? 'usage-days-compact' : 'usage-days-fit');
       chart.setAttribute('role', 'region');
@@ -3365,22 +3461,24 @@
       var bars = el('div', 'usage-bars');
       days.forEach(function (d, i) {
         var v = totals[i];
+        var info = shown[i];
         var pct = v > 0 && max > 0 ? Math.max(1, Math.round((v / max) * 100)) : 0;
         var col = el('div', 'usage-bar-col');
         if (!compact) {
-          var value = el('div', 'usage-day-value', formatCompact(v) || '—');
-          if (v !== null) value.title = formatInt(v) + ' tokens';
+          var value = el('div', 'usage-day-value', (formatCompact(v) || '—') + (info.partial ? ' *' : ''));
+          if (v !== null) value.title = (info.note ? info.note + ' · ' : '') + formatInt(v) + ' tokens';
           col.appendChild(value);
         }
         var track = el('div', 'usage-day-track');
         var bar = el('div', 'usage-bar');
         bar.style.height = pct + '%';
         bar.hidden = v === null;
-        var input = cacheMissInputTokens(d);
+        var input = info.input;
         bar.title = d.name + ' · 输入（未命中） ' + (formatCompact(input) || '—') + '（' + (formatInt(input) || '—') + '）'
-          + ' · 缓存读 ' + (formatInt(d.cacheReadTokens) || '—')
-          + ' · 输出 ' + (formatCompact(d.outputTokens) || '—') + '（' + (formatInt(d.outputTokens) || '—') + '）'
-          + ' · 总量 ' + (formatCompact(v) || '—') + '（' + (formatInt(v) || '—') + '）';
+          + ' · 缓存读 ' + (formatInt(info.read) || '—')
+          + ' · 输出 ' + (formatCompact(info.output) || '—') + '（' + (formatInt(info.output) || '—') + '）'
+          + ' · 总量 ' + (formatCompact(v) || '—') + '（' + (formatInt(v) || '—') + '）'
+          + (info.note ? ' · ' + info.note : '');
         track.appendChild(bar);
         col.appendChild(track);
         col.title = bar.title;
