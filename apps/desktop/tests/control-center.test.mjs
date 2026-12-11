@@ -231,6 +231,26 @@ test("routing: revision-rebase saves across unrelated external writes (2026-12-1
   const s = c.state()
   assert.match(s.saveError.message, /global\/think/, "conflict names the moved route key")
   assert.deepEqual(plain(s.dirtyKeys).sort(), [Q.routeKey("global", "default"), Q.routeKey("global", "think")].sort(), "failed draft preserved; the drifted snapshot ignored the in-flight change so the default draft survives too")
+
+  // 2026-12-11 readback regression: a draft that SURVIVED a refresh must keep
+  // its frozen edit base, not adopt the refreshed snapshot's value as "what
+  // the user saw" — otherwise the next save silently overwrites another
+  // writer's edit to the same slot while claiming success.
+  c.setTarget(Q.routeKey("global", "webSearch"), "beta,b2")
+  await flush()
+  // External writer moved webSearch between the user's edit and now.
+  const externallyMoved = { ...routingSnap(), routes: [{ scope: "global", field: "webSearch", target: "alpha,external", fallback: [] }], revision: "rev-9" }
+  const callsBefore = ipc.calls.length
+  c.refresh()
+  ipc.resolve(callsBefore, externallyMoved); await flush()
+  assert.equal(c.state().snapshot.revision, "rev-9")
+  assert.equal(c.state().draft(Q.routeKey("global", "webSearch")).target, "beta,b2", "draft survives the refresh")
+  c.saveRow(Q.routeKey("global", "webSearch"))
+  await flush()
+  const savedCall = ipc.calls.find((call, i) => i >= callsBefore && call.cmd === "routing_save")
+  assert.ok(savedCall, "save hit IPC after the refresh")
+  assert.equal(savedCall.args.change.base.target, null, "the edit base is the value AT EDIT TIME (webSearch had no override then), not the external writer's value")
+  assert.equal(savedCall.args.change.revision, "rev-9")
 })
 
 test("routing: drafts survive refresh; clean drafts are dropped; conflict keeps draft and aborts queue", async () => {

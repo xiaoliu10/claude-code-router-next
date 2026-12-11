@@ -647,6 +647,14 @@
         target: canonicalTarget(snapshot, parts.scope, parts.field),
         fallback: canonicalFallback(snapshot, parts.scope, parts.field),
         fallbackDirty: false,
+        // The edit base is FROZEN at first edit and survives refreshes and
+        // other saves: it records what the user actually saw when the edit
+        // started, so the server can still detect that someone else moved
+        // this very slot since then. Deriving the base from the latest
+        // snapshot instead would silently adopt another writer's value as
+        // "what the user saw" and let the next save overwrite it.
+        editBaseTarget: canonicalTarget(snapshot, parts.scope, parts.field) || null,
+        editBaseFallback: canonicalFallback(snapshot, parts.scope, parts.field),
       };
       drafts.set(key, d);
       return d;
@@ -754,19 +762,19 @@
 
     function routeChange(key, draft) {
       var parts = splitKey(key);
-      // `base` mirrors the slots this change writes, taken from the SAME
-      // snapshot the revision identifies. The server rebases the draft when
-      // an unrelated write moved the document since (revision mismatch but
-      // base values intact) and rejects naming the route key only when the
-      // same slot genuinely moved. Without base, older clients keep the
-      // whole-document rejection.
+      // `base` mirrors the slots this change writes, taken from the edit
+      // base frozen at first edit (NOT the latest snapshot: after a refresh
+      // or another save that would silently adopt another writer's value as
+      // "what the user saw", and the next save would overwrite it). The
+      // server rebases the draft when an unrelated write moved the document
+      // since, and rejects naming the route key only when the same slot
+      // genuinely moved since the user started editing. Without base, older
+      // clients keep the whole-document rejection.
       return {
         revision: snapshot.revision,
         base: {
-          target: canonicalTarget(snapshot, parts.scope, parts.field) || null,
-          fallback: draft.fallbackDirty
-            ? canonicalFallback(snapshot, parts.scope, parts.field)
-            : null,
+          target: draft.editBaseTarget,
+          fallback: draft.fallbackDirty ? draft.editBaseFallback : null,
         },
         scope: parts.scope,
         field: parts.field,
