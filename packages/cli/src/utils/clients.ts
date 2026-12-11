@@ -42,10 +42,35 @@ async function syncProjectTakeoversAndReport(config: Record<string, any>): Promi
   }
 }
 
+// A start/stop write whose content is unchanged is not free: it bumps the
+// config mtime, appends a config-history snapshot, and during a restart it
+// can interleave with the gateway's own saves. Only write when the managed
+// state actually moved. The enable/disable helpers mutate the config object
+// in place and return it, so the comparison baseline MUST be captured
+// before the call — comparing the result against the same reference would
+// always read as "unchanged" and silently skip a real repair.
+// What a start/stop sync is allowed to change: each client's takeover state.
+// enableClient/disableClient additionally normalize the config entry (they
+// spread resolved defaults, adding modelAlias/quota/etc.); normalizing a
+// drifted entry is exactly what a start should repair once, but normalizing
+// an entry whose takeover state is already current must NOT rewrite the live
+// file. Comparing the semantic tuple keeps both properties: the baseline MUST
+// be captured before the in-place mutation, and comparing the raw objects
+// would always read as "changed" for enabled clients.
+function clientSyncState(config: Record<string, any>): string {
+  const clients = config?.Clients && typeof config.Clients === "object" ? config.Clients : {};
+  return JSON.stringify(
+    CLIENT_IDS.map((id) => [id, clients[id]?.enabled ?? null, clients[id]?.managed ?? null]),
+  );
+}
+
 export async function enableConfiguredClientsForStart(): Promise<void> {
   const config = await readConfigFile();
+  const before = clientSyncState(config);
   const result = enableConfiguredClients(config);
-  await writeConfigFile(result.config);
+  if (clientSyncState(result.config) !== before) {
+    await writeConfigFile(result.config);
+  }
   await syncProjectTakeoversAndReport(result.config);
 
   if (!result.success) {
@@ -55,8 +80,11 @@ export async function enableConfiguredClientsForStart(): Promise<void> {
 
 export async function disableConfiguredClientsForStop(): Promise<void> {
   const config = await readConfigFile();
+  const before = clientSyncState(config);
   const result = disableConfiguredClients(config);
-  await writeConfigFile(result.config);
+  if (clientSyncState(result.config) !== before) {
+    await writeConfigFile(result.config);
+  }
 
   if (!result.success) {
     printOperationResults(result);
