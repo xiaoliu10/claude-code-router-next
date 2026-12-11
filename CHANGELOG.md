@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [2.3.2457] - 2026-12-11
+
+### English
+
+- CCR 2.3.2457 stops routine service restarts from invalidating open routing drafts: `ccr start` / `ccr stop` / `ccr restart` no longer rewrite config.json when a client's takeover state is unchanged, and `restart` no longer disables-then-re-enables clients (two unconditional writes). The write gate compares the semantic [enabled, managed] tuple, genuine drift is repaired once, and later restarts are byte-identical no-ops, so a desktop/web panel opened before a restart keeps a valid draft revision.
+- CCR Desktop 0.1.20 rebases routing saves per slot instead of rejecting on any revision move: an unrelated external config write no longer poisons an open draft; only a same-slot move conflicts and names the route key. The edit base is frozen at first edit, re-anchored when the draft's own save is confirmed and when a refresh adopts a changed fallback list, and saves use the gateway's conditional PUT with a single 409 rebase retry. Creating a new alias and the first fallback edit after a refresh no longer spuriously conflict; the preview mirrors the native gate.
+- The Desktop daily-usage chart no longer shows a dash for a day containing unknown-caliber records: it falls back to the confirmable covered-subset total marked with " *" and a coverage tooltip (single-day summary included), matching the detail tables and the web console.
+- CCR Desktop 0.1.20 rebuilds the bundled runtime with these fixes.
+
+### 中文
+
+- CCR 2.3.2457 让例行服务重启不再使已打开的路由草稿失效：`ccr start` / `ccr stop` / `ccr restart` 在客户端托管状态未变化时不再重写 config.json，`restart` 不再先停用再启用（两次无条件写入）。写入门比较语义 [enabled, managed] 元组，真实漂移只修复一次，之后重启为字节级无操作，重启前打开的桌面/网页面板草稿修订号保持有效。
+- CCR Desktop 0.1.20 路由保存改为按槽位 rebase，不再因任何修订号变动而拒绝：无关的外部配置写入不再污染已打开草稿，仅同槽移动报冲突并点名路由键。编辑基线在首次编辑时冻结、草稿自身保存确认后重锚、刷新 adopt 了变化的回退列表时同步重锚；保存走网关条件 PUT 并在 409 时做一次重基重试。新建别名与刷新后首次编辑回退不再误报冲突；preview 与原生门一致。
+- 桌面每日用量图对含口径未知记录的天不再显示破折号：回退显示可确认的覆盖子集总量，带 * 与覆盖悬停说明（含单日摘要），与明细表及网页控制台一致。
+- CCR Desktop 0.1.20 同步重建内嵌 runtime 携带上述修复。
+
 ## [2.3.2456] - 2026-12-10
 
 ### English
