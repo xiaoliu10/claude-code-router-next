@@ -751,7 +751,8 @@ export function registerRequestPipeline(serverInstance: any, config: any): void 
       //    leaves its row unlabelled, and failed rows never enter a token sum, so
       //    scoping to successes keeps the ROUTER-DERIVED label meaning one thing
       //    everywhere. (The record may still be labelled estimated from other
-      //    sources — a provider-reported estimate applies to any status.)
+      //    sources — a provider-reported estimate is not gated on the record's
+      //    status, though a hard HTTP failure suppresses it too.)
       const inputIsRouterEstimate = !isFailedRequest && !reportedInputTokens && !chat &&
         rawInputTokens > 0 && effectiveInput.effectiveInputTokens === null;
       appendUsage({

@@ -219,9 +219,10 @@ export async function createCcrServer(options: CcrRunOptions = {}) {
           inputTokens: data.inputTokens || 0,
           // A failed attempt never produced confirmable usage; leave inclusive null.
           // Deliberately NOT labelled usageEstimated even when the caller passed the
-          // router's tokenCount: the router-derived label is success-only by design,
-          // and failed rows enter no token sum (a provider-reported estimate still
-          // applies to any status). Do not "fix" this asymmetry here —
+          // router's tokenCount: the router-derived label is success-only by design
+          // (a provider-reported estimate is not gated on the record's status — though
+          // a hard HTTP failure suppresses it too), and failed rows enter no token sum.
+          // Do not "fix" this asymmetry here —
           // widen estimatedCount to failures instead, consciously, in one place.
           effectiveInputTokens: null,
           outputTokens: 0,
