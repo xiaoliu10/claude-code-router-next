@@ -8,6 +8,7 @@ This document archives the older release summaries that fall outside the "latest
 
 | 版本 | 发布内容 |
 | --- | --- |
+| **v2.3.2448** | CCR 2.3.2448 与 Qoder 插件 0.3.7：Chat 请求遇 402（账户欠费）改为正常重试与回退，不再死锁在报错模型；Qoder 国际站卡片新增签到与自动签到；gemini-agy-acp 新增 Antigravity TOS 合规审计与防回归测试。 |
 | **v2.3.2447** | CCR 2.3.2447 和 Qoder 插件 0.3.6 将 Qoder 订阅卡片的模型显示改为上游展示名，不再只显示路由键。可见模型 chip 的悬停提示保留路由键，隐藏列表同时显示展示名与路由键，名称缺失或为空白时回退到路由键；隐藏与恢复操作仍使用稳定的路由键。 |
 | **v2.3.2446** | CCR 2.3.2446 和 Gemini OAuth 插件 1.0.15 为 Anthropic 工具结果与用户图片、Gemini inline/file 数据以及 OAuth 插件统一补齐缺失的图片 MIME 类型。Gemini 请求不再丢失 inlineData.mime_type，也不再生成 data:undefined 图片链接。网页控制台在配置已保存、但网关由 CCR Desktop 托管而无法通过网页重启时，改为显示警告并引导到桌面端重启，不再误报配置保存失败。 |
 | **v2.3.2445** | CCR Desktop 0.1.9 为控制中心的供应商卡片新增独立的启用/停用开关。切换只写入 `enabled` 字段并回读配置校验；托管（插件自管）供应商的开关保持禁用并提示到插件卡片管理；切换失败时开关回滚并在卡片上显示错误。 |
@@ -95,6 +96,7 @@ This document archives the older release summaries that fall outside the "latest
 
 | Version | Release Details |
 | --- | --- |
+| **v2.3.2448** | CCR 2.3.2448 and Qoder 0.3.7: chat 402 (unpaid account) now retries and fails over instead of looping on the erroring model; the Qoder international card gains daily and automatic check-in; gemini-agy-acp adds an Antigravity TOS compliance audit with regression tests. |
 | **v2.3.2447** | CCR 2.3.2447 and Qoder plugin 0.3.6 show the upstream model display names in the Qoder subscription cards instead of raw routing keys. Visible chips keep the key as a tooltip, hidden rows show both name and key, and missing or blank names fall back to the key. Hide and restore actions still use the stable routing key. |
 | **v2.3.2446** | CCR 2.3.2446 and Gemini OAuth 1.0.15 normalize missing image MIME types across Anthropic tool-result and user images, Gemini inline/file data, and the OAuth plugin. Gemini requests no longer lose inlineData.mime_type or emit data:undefined image URLs. The web console now reports a successful configuration save followed by a Desktop-managed restart as a warning with instructions to restart from CCR Desktop, instead of a misleading save failure. |
 | **v2.3.2445** | CCR Desktop 0.1.9 adds a per-provider enable/disable switch to the control center's provider cards. Toggling writes only the `enabled` field and re-reads the configuration to verify, managed (plugin-owned) providers keep the switch disabled with a hint to manage them from the plugin card, and a failed toggle rolls the switch back with the error shown on the card. |
