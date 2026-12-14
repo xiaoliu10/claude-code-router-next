@@ -16,7 +16,7 @@ import {
   CODEX_PROVIDER_NAME,
   CODEX_REFRESH_SCOPE,
   CODEX_TRANSFORMER_NAME,
-  assertCodexClientVersionFloor,
+  clampCodexClientVersion,
   codexClientVersion,
   compareCodexVersions,
   classifyCodexError,
@@ -233,24 +233,50 @@ describe("model discovery client version", () => {
     }
   });
 
-  it("keeps the pinned default at or above the verified floor (upstream hides newer models from older clients)", () => {
-    // 0.170.0 pinned default once made gpt-6.3-astra invisible to every CCR
-    // account while the real CLI (0.177.x) saw it first in the list.
-    expect(CODEX_DEFAULT_CLIENT_VERSION).toBe(CODEX_MIN_CLIENT_VERSION);
+  it("keeps the pinned default at or above the verified floor (upstream hides AND refuses on old clients)", () => {
+    // The pinned 0.170.0 made gpt-6.3-astra invisible to every CCR account and
+    // refused it on the data plane while the real CLI (0.177.4) streamed it.
     expect(compareCodexVersions(CODEX_DEFAULT_CLIENT_VERSION, CODEX_MIN_CLIENT_VERSION)).toBeGreaterThanOrEqual(0);
   });
 
-  it("rejects an env override below the verified floor instead of silently shrinking the model list", () => {
+  it("clamps a stale env override to the floor instead of shrinking or breaking the plane", () => {
     vi.stubEnv("CODEX_CLIENT_VERSION", "0.170.0");
     try {
-      expect(() => codexClientVersion()).toThrow(/below the verified floor/);
-      expect(() => assertCodexClientVersionFloor("0.177.3")).toThrow(/below the verified floor/);
-      expect(assertCodexClientVersionFloor("0.177.4")).toBe("0.177.4");
-      expect(assertCodexClientVersionFloor("0.178.0")).toBe("0.178.0");
+      expect(codexClientVersion()).toBe(CODEX_MIN_CLIENT_VERSION);
+      expect(clampCodexClientVersion("0.177.3")).toBe(CODEX_MIN_CLIENT_VERSION);
+      expect(clampCodexClientVersion("0.177.4")).toBe("0.177.4");
+      expect(clampCodexClientVersion("0.178.0")).toBe("0.178.0");
+      // A malformed value compares as old and lands on the floor, never upstream.
+      expect(clampCodexClientVersion("0.177.x")).toBe(CODEX_MIN_CLIENT_VERSION);
       expect(compareCodexVersions("0.9.9", "0.177.4")).toBeLessThan(0);
       expect(compareCodexVersions("1.0.0", "0.177.4")).toBeGreaterThan(0);
     } finally {
       vi.unstubAllEnvs();
+    }
+  });
+
+  it("reports a clamp once, naming the knob that is actually at fault", async () => {
+    // Fresh module state: the notice is a per-process latch by design.
+    vi.resetModules();
+    const mod = (await import("../src/protocol")) as typeof import("../src/protocol");
+    const seen: string[] = [];
+    const onWarning = (warning: Error & { name?: string }): void => { seen.push(warning.message); };
+    process.on("warning", onWarning);
+    try {
+      // emitWarning is queued: drain notices left behind by earlier clamp cases
+      // in this file before measuring this module instance's own latch.
+      await new Promise((resolve) => setImmediate(resolve));
+      seen.length = 0;
+      expect(mod.clampCodexClientVersion("0.170.0", "FIRST_KNOB")).toBe(mod.CODEX_MIN_CLIENT_VERSION);
+      expect(mod.clampCodexClientVersion("0.159.0", "SECOND_KNOB")).toBe(mod.CODEX_MIN_CLIENT_VERSION);
+      await new Promise((resolve) => setImmediate(resolve));
+      const clamped = seen.filter((m) => /below the verified Codex client floor/.test(m));
+      expect(clamped).toHaveLength(1);
+      expect(clamped[0]).toContain("FIRST_KNOB=");
+      expect(clamped[0]).not.toContain("SECOND_KNOB");
+    } finally {
+      process.off("warning", onWarning);
+      vi.resetModules();
     }
   });
 });

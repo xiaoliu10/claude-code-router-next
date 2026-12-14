@@ -75,26 +75,28 @@ export const CODEX_RESET_CONSUME_PATH = "/backend-api/wham/rate-limit-reset-cred
 export const CODEX_WHAM_USAGE_PATH = "/backend-api/wham/usage";
 
 /**
- * Minimum CLI version the pinned default may fall below. Upstream gates the
- * account model list on client_version (newer slugs like `gpt-6.3-astra` are
- * withheld from older clients — same gating class as the Gemini UA gate), so
- * letting this drift behind the real CLI silently shrinks every account's
- * model list. The floor test fails when the default is bumped below it; raise
- * the floor only when the baseline is verified against a real account.
+ * Minimum CLI version the plugin may declare upstream. The gate is not
+ * list-only: below the verified baseline the account model list hides newer
+ * slugs, AND a turn that names such a slug is refused outright — measured on a
+ * real account, `gpt-6.3-astra` returns 400 `model_not_found` ("The
+ * 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT
+ * account") at client_version 0.170.0/0.173.0 and streams normally at 0.177.4.
+ * Same gating class as the shipped Gemini UA gate. Raise the floor only when a
+ * new baseline is verified against a real account.
  */
 export const CODEX_MIN_CLIENT_VERSION = "0.177.4";
 
 /**
- * UA/client_version gates which models the account list returns, so the
- * pinned default must stay reasonably new; env override exists for
- * maintenance without a code change.
+ * Pinned CLI version, shared by the management plane (model discovery, usage,
+ * reset credits) and the data plane (`version` header + `User-Agent` on every
+ * turn) — one source, so the two planes can never disagree about who we claim
+ * to be. `CODEX_CLIENT_VERSION` overrides it for maintenance without a code
+ * release; overrides below CODEX_MIN_CLIENT_VERSION are clamped upward.
  */
 export const CODEX_DEFAULT_CLIENT_VERSION = "0.177.4";
 
 /** Full Codex turn endpoint: backend base + /responses (pinned wire fact). */
 export const CODEX_UPSTREAM_URL = `${CODEX_BACKEND_BASE}/responses`;
-/** Data-plane alias for the pinned client version (A's value wins over bridge 0.159.0). */
-export const CODEX_CLIENT_VERSION = CODEX_DEFAULT_CLIENT_VERSION;
 /** Fixed originator header value for every data-plane request. */
 export const CODEX_ORIGINATOR = "codex_cli_rs";
 /** Alias used by the data plane for the managed marker; NEVER forwarded upstream. */
@@ -128,8 +130,12 @@ export function codexIssuer(): string {
 }
 
 export function codexClientVersion(): string {
-  const raw = process.env.CODEX_CLIENT_VERSION?.trim() || CODEX_DEFAULT_CLIENT_VERSION;
-  return assertCodexClientVersionFloor(raw);
+  const raw = process.env.CODEX_CLIENT_VERSION?.trim();
+  // Name the knob that is actually at fault: an unset env must not send an
+  // operator hunting for a variable that was never exported.
+  return raw
+    ? clampCodexClientVersion(raw, "CODEX_CLIENT_VERSION")
+    : clampCodexClientVersion(CODEX_DEFAULT_CLIENT_VERSION, "CODEX_DEFAULT_CLIENT_VERSION");
 }
 
 /** Numeric semver-ish comparison; equal → 0, a<b → negative, a>b → positive. */
@@ -143,18 +149,31 @@ export function compareCodexVersions(a: string, b: string): number {
   return 0;
 }
 
+/** A clamp notice is a configuration fact, not a runtime condition: once is enough. */
+let clampNoticeEmitted = false;
+
 /**
- * Regression guard (exercised by the protocol tests): the shipped default
- * must never regress below the verified floor, so a future cleanup cannot
- * silently shrink every account's model list again.
+ * Floor guard for the declared client version. Below-floor values are clamped
+ * up to the floor and reported once instead of thrown: every consumer of this
+ * value is header building on the request path (management AND data plane), so
+ * a throw would trade a stale override for broken turns, and the plugin's
+ * consumers swallow or genericize thrown errors anyway. A malformed string
+ * compares as old (`parseInt` → 0) and lands on the floor too, never upstream.
+ * Exported for tests; callers use `codexClientVersion()`.
  */
-export function assertCodexClientVersionFloor(version: string): string {
-  if (compareCodexVersions(version, CODEX_MIN_CLIENT_VERSION) < 0) {
-    throw new Error(
-      `CODEX_CLIENT_VERSION ${version} is below the verified floor ${CODEX_MIN_CLIENT_VERSION}; upstream hides newer models from older clients.`,
+export function clampCodexClientVersion(version: string, source = "CODEX_CLIENT_VERSION"): string {
+  if (compareCodexVersions(version, CODEX_MIN_CLIENT_VERSION) >= 0) return version;
+  if (!clampNoticeEmitted) {
+    clampNoticeEmitted = true;
+    process.emitWarning(
+      `${source}="${version}" is below the verified Codex client floor ${CODEX_MIN_CLIENT_VERSION}; ` +
+      `declaring the floor instead. Upstream hides models from older clients and refuses turns ` +
+      `that name one, so raise CODEX_DEFAULT_CLIENT_VERSION against a real account rather than ` +
+      `lowering the floor.`,
+      "CodexClientVersionClamped",
     );
   }
-  return version;
+  return CODEX_MIN_CLIENT_VERSION;
 }
 
 export function codexUserAgent(

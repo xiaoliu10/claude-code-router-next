@@ -18,9 +18,9 @@
  * NOT in scope: zstd, WebSocket, multi-account pools, reset credits.
  */
 import {
-  CODEX_CLIENT_VERSION,
   CODEX_ORIGINATOR,
   CODEX_UPSTREAM_URL,
+  codexClientVersion,
   classifyCodexError,
   codexError,
   isCodexRuntime,
@@ -52,7 +52,7 @@ export const CODEX_STRIPPED_HEADERS = [
 const STRIPPED = new Set<string>(CODEX_STRIPPED_HEADERS);
 
 /** platform/arch mapped the way a Rust CLI reports them (magpie codexUserAgent). */
-function codexUserAgent(version = CODEX_CLIENT_VERSION): string {
+function codexUserAgent(version = codexClientVersion()): string {
   const os = process.platform === "darwin" ? "Mac OS" : process.platform === "win32" ? "Windows" : "Linux";
   const arch = process.arch === "x64" ? "x86_64" : process.arch;
   return `${CODEX_ORIGINATOR}/${version} (${os}; ${arch})`;
@@ -68,7 +68,10 @@ export function codexAccountHeaders(input: {
   requestBody?: any;
   version?: string;
 }): Record<string, string> {
-  const version = input.version ?? CODEX_CLIENT_VERSION;
+  // Same source as the management plane: upstream gates turns (not just the
+  // model list) on the declared client version, so a data-plane-only pin would
+  // let the card list a model every request then refuses.
+  const version = input.version ?? codexClientVersion();
   const headers: Record<string, string> = {
     Authorization: `Bearer ${input.accessToken}`,
     "OpenAI-Beta": "responses=experimental",
