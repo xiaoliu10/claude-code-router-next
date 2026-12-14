@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [2.3.2459] - 2026-12-14
+
+### English
+
+- Release-note corrections for 2.3.2458 (PR #266). The published section cited source lines that had already drifted (one pointed at the first line of a comment, the other at a property six lines above the actual write); the notes now name the sites by symbol instead of by line number, because the drift was caused by comment lines inserted above them within that same release. The "~99%" estimate figure now carries a reproducible provenance — the 2026-11-29…2026-12-12 window, counted by UTC day with both endpoints inclusive, 51,616 rows, 2,863 failed rows carrying `input_tokens > 0` against the 5 successful rows this release's rule covers — and states that history is not backfilled. The success-only claim is scoped to the router-derived label, the previously missing CCR Desktop 0.1.21 line is added, and both README version rows carry the same facts.
+- The in-code comments now say the same thing (PR #267). All four sites — the two failed-attempt `recordUsage` calls in `api/routes.ts`, the shared `recordUsage` sink in `create-server.ts`, and the invariant comment in `request-pipeline.ts` — state that the router-derived label is success-only and that a provider-reported estimate is not gated on the record's status, though a hard HTTP failure suppresses it too. The previous wording ("the estimate label is success-only", then "applies to any status") overstated the rule in both directions. Comment-only: the minified output of all three files is byte-identical to the previous release.
+- Fixes the 2.3.2458 npm packaging defect. Those tarballs were packed from a `dist/` built *before* the version bump, so the CLI's embedded update-check constant still read `2.3.2457` while the package version was `2.3.2458` — every 2.3.2458 install was therefore told an update was available, forever. Functionality was unaffected. 2.3.2459 is built after the bump, and the published tarball is verified to embed `2.3.2459` before it is published.
+- CCR Desktop stays at 0.1.21 and the Codex plugin stays at 1.0.18. This release changes documentation and comments only, so no new desktop installer and no new plugin build are shipped; the 0.1.21 desktop bundle already carries this runtime behaviour.
+
+### 中文
+
+- 2.3.2458 发版说明勘误（PR #266）。原节引用的源码行号已经漂移（一个命中注释首行，另一个命中写入点上方六行的属性），现改为按符号引用而非行号——漂移的根因正是同一版本在锚点上方插入了注释行。「约 99%」的估算断言现在给出可复现出处：2026-11-29…2026-12-12 窗口、按 UTC 日期计数且含首尾两天、51,616 行，其中带 `input_tokens > 0` 的失败行 2,863 行，对照本版规则覆盖的 5 个成功回合；并明示历史不回填。「仅限成功行」收窄到路由器推导的标签，补上此前漏写的 CCR Desktop 0.1.21 条目，两份 README 版本行事实对齐。
+- 源码注释现在与之一致（PR #267）。四处——`api/routes.ts` 的两处失败尝试 `recordUsage` 调用、`create-server.ts` 的共享 `recordUsage` 写入器、`request-pipeline.ts` 的不变式注释——统一表述为：路由器推导的标签仅限成功行；供应商自行上报的估算不受记录状态门控，但硬 HTTP 失败同样会抑制它。此前措辞（先「估算标签仅限成功行」、后「适用于任何状态」）在两个方向上都说过头了。纯注释改动：三个文件的压缩产物与上一版逐字节相同。
+- 修复 2.3.2458 的 npm 打包缺陷。那批 tarball 是用**版本号提升之前**构建的 `dist/` 打的，因此 CLI 内嵌的更新检查常量仍是 `2.3.2457`，而包版本已是 `2.3.2458`——所有 2.3.2458 安装都会永远提示「有新版本」。功能不受影响。2.3.2459 在版本号提升之后构建，并在发布前校验 tarball 内嵌常量确为 `2.3.2459`。
+- CCR Desktop 保持 0.1.21，Codex 插件保持 1.0.18。本版只改文档与注释，因此不发布新的桌面安装包、也不重新构建插件；0.1.21 桌面内置运行时已具备本版行为。
+
 ## [2.3.2458] - 2026-12-14
 
 ### English
