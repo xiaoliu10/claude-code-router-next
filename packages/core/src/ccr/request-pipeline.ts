@@ -749,7 +749,9 @@ export function registerRequestPipeline(serverInstance: any, config: any): void 
       //  - only for successful turns. Every other writer of a failed attempt (the
       //    two `recordUsage` calls in api/routes.ts, which pass the same tokenCount)
       //    leaves its row unlabelled, and failed rows never enter a token sum, so
-      //    scoping to successes keeps the label meaning one thing everywhere.
+      //    scoping to successes keeps the ROUTER-DERIVED label meaning one thing
+      //    everywhere. (The record may still be labelled estimated from other
+      //    sources — a provider-reported estimate applies to any status.)
       const inputIsRouterEstimate = !isFailedRequest && !reportedInputTokens && !chat &&
         rawInputTokens > 0 && effectiveInput.effectiveInputTokens === null;
       appendUsage({

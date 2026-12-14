@@ -74,9 +74,10 @@ describe("effective input capture", () => {
     expect(summary.byProvider.fixture.effectiveInputTokens).toBeNull();
   });
 
-  it("does not call a reported input an estimate even when the raw column fell back", async () => {
+  it("stays unflagged when the inclusive total was reported, though the raw column fell back", async () => {
     // input_tokens 0 with real cache counters: the inclusive total IS reported (55),
-    // so the row stays unflagged although `inputTokens` came from tokenCount.
+    // so the row stays unflagged although `inputTokens` came from tokenCount. This
+    // pins the `effectiveInputTokens === null` term of the predicate.
     const row = await record(request("/v1/messages"),
       JSON.stringify({ type: "message", usage: { input_tokens: 0, cache_read_input_tokens: 50, cache_creation_input_tokens: 5 } }));
     expect(row).toMatchObject({ inputTokens: 1000, effectiveInputTokens: 55 });
@@ -84,13 +85,27 @@ describe("effective input capture", () => {
     expect(row.effectiveInputTokensSource).toBeUndefined();
   });
 
-  it("leaves a failed turn unlabelled, because the estimate label means a successful turn's input", async () => {
+  it("never labels a provider-reported input as a router estimate", async () => {
+    // A Messages turn whose upstream echoed OpenAI-shaped usage: prompt_tokens is
+    // provider-reported (mergeUsageCapture), so the row must stay unflagged even
+    // though no source capture produced an inclusive value for it. Pins the
+    // `!reportedInputTokens` term: without it this row would be mislabelled as a
+    // router estimate when it is in fact a reported number of unknown caliber.
+    const row = await record(request("/v1/messages"),
+      JSON.stringify({ type: "message", usage: { prompt_tokens: 500, completion_tokens: 20 } }));
+    expect(row).toMatchObject({ status: "success", inputTokens: 500, effectiveInputTokens: null });
+    expect(row.usageEstimated).toBeUndefined();
+  });
+
+  it("leaves a failed turn unlabelled, because the router-derived estimate label only covers successes", async () => {
     // Deliberate scope limit. A hard-failed turn also has no usage frame, so its
     // input column is the router's tokenCount — but the two `recordUsage` calls in
     // api/routes.ts write failed attempts the same way and never label them, and a
-    // failed row enters no token sum. Restricting the label to successes keeps it
+    // failed row enters no token sum. Restricting this branch to successes keeps it
     // meaning exactly one thing across every writer instead of labelling one of
-    // three paths that hold the same fact.
+    // three paths that hold the same fact. (A provider-reported estimate label from
+    // the other two sources can still land on a failed row; this predicate is only
+    // the router-derived branch of the flag.)
     const req = request("/v1/messages");
     const row = await record(req, JSON.stringify({ type: "message", content: [] }), false, 502);
     expect(row).toMatchObject({ status: "error", inputTokens: 1000, effectiveInputTokens: null });
