@@ -36,6 +36,14 @@ Quota observations come from headers, bounded SSE observation and the explicit u
 - Admin actions are loopback-only with Host/Origin pinning, on top of core auth. Loopback callers are trusted by core; remote callers cannot use these management routes even with a valid API key.
 - No real browser OAuth/account/model calls were performed. Upstream protocol changes may require maintenance.
 
+## Client version pin
+
+Every Codex call declares a CLI version (`client_version` on model discovery, `version` header + `User-Agent` on turns and management reads). Upstream gates on it for **both** planes: below the verified baseline the account list hides newer slugs, and a turn naming such a slug is refused outright — measured with a real account, `gpt-6.3-astra` returned 400 `model_not_found` at client_version 0.170.0/0.173.0 and streamed normally at 0.177.4.
+
+- `CODEX_DEFAULT_CLIENT_VERSION` is the pin, shared by the management plane and the data plane (one source, so the card can never list a model every request then refuses). `CODEX_MIN_CLIENT_VERSION` is the verified floor it may not fall below.
+- `CODEX_CLIENT_VERSION` (environment) overrides the pin for maintenance without a code release, on both planes. A value below the floor is clamped to the floor and reported once as a `CodexClientVersionClamped` warning — never thrown, so a stale override degrades instead of breaking every turn.
+- When the real CLI shows a model that Sync does not, raise the pin (and the floor together) after verifying the new baseline against a real account, and ship a plugin release.
+
 ## Validation
 
 `test/create-server.test.ts` runs the real composition root with a real npm tarball installed through the production archive installer. `test/integration.ccr.test.ts` provides focused Server-wrapper regressions for fake callback/paste login, 0600 persistence, quota cooling, refresh and config preservation. Component suites cover auth, finalizer, runtime, transformer and host-card seams.
