@@ -6,20 +6,23 @@
  * No network: the service is a structural stub and `host.getDirectDispatcher`
  * returns a sentinel object compared by identity.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   CODEX_STRIPPED_HEADERS,
   codexAccountHeaders,
   createCodexManagedRuntime,
 } from "../src/managed-runtime";
 import {
-  CODEX_CLIENT_VERSION,
+  CODEX_DEFAULT_CLIENT_VERSION,
   CODEX_MARKER_API_KEY,
+  CODEX_MIN_CLIENT_VERSION,
   CODEX_ORIGINATOR,
   CODEX_PROVIDER_NAME,
   CODEX_UPSTREAM_URL,
   classifyCodexError,
+  codexClientVersion,
   codexError,
+  compareCodexVersions,
   isCodexRuntime,
 } from "../src/protocol";
 import type { CodexServiceLike } from "../src/protocol";
@@ -110,8 +113,8 @@ describe("createCodexManagedRuntime — signRequest header hygiene", () => {
     expect(next["chatgpt-account-id"]).toBe("acct-123");
     expect(next["OpenAI-Beta"]).toBe("responses=experimental");
     expect(next.originator).toBe(CODEX_ORIGINATOR);
-    expect(next.version).toBe(CODEX_CLIENT_VERSION);
-    expect(next["User-Agent"]).toContain(`${CODEX_ORIGINATOR}/${CODEX_CLIENT_VERSION}`);
+    expect(next.version).toBe(codexClientVersion());
+    expect(next["User-Agent"]).toContain(`${CODEX_ORIGINATOR}/${codexClientVersion()}`);
     expect(next.Accept).toBe("text/event-stream");
   });
 
@@ -129,7 +132,7 @@ describe("createCodexManagedRuntime — signRequest header hygiene", () => {
     expect(lowerKeys.filter((k) => k === "originator")).toHaveLength(1);
     expect(next.originator).toBe(CODEX_ORIGINATOR);
     expect(lowerKeys.filter((k) => k === "version")).toHaveLength(1);
-    expect(next.version).toBe(CODEX_CLIENT_VERSION);
+    expect(next.version).toBe(codexClientVersion());
     expect(lowerKeys.filter((k) => k === "accept")).toHaveLength(1);
     expect(next.Accept).toBe("text/event-stream");
     expect(JSON.stringify(next)).not.toContain("spoof");
@@ -184,6 +187,44 @@ describe("createCodexManagedRuntime — signRequest header hygiene", () => {
     const h = codexAccountHeaders({ accessToken: "t", accountId: "a", requestBody: { prompt_cache_key: "k" }, version: "1.2.3" });
     expect(h).toMatchObject({ Authorization: "Bearer t", "chatgpt-account-id": "a", version: "1.2.3", "session-id": "k" });
     expect(h["User-Agent"]).toContain("1.2.3");
+  });
+
+  // Upstream refuses a TURN (not merely a list entry) whose model is newer than
+  // the declared client version, so the data plane must move with the pin.
+  it("moves the data-plane version with the maintenance override", () => {
+    vi.stubEnv("CODEX_CLIENT_VERSION", "0.180.0");
+    try {
+      const h = codexAccountHeaders({ accessToken: "t", accountId: "a", requestBody: {} });
+      expect(h.version).toBe("0.180.0");
+      expect(h["User-Agent"]).toContain(`${CODEX_ORIGINATOR}/0.180.0`);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("never declares a data-plane version below the verified floor", () => {
+    vi.stubEnv("CODEX_CLIENT_VERSION", "0.170.0");
+    try {
+      const h = codexAccountHeaders({ accessToken: "t", accountId: "a", requestBody: {} });
+      expect(compareCodexVersions(h.version, CODEX_MIN_CLIENT_VERSION)).toBeGreaterThanOrEqual(0);
+      expect(h.version).toBe(CODEX_MIN_CLIENT_VERSION);
+      expect(h["User-Agent"]).toContain(`${CODEX_ORIGINATOR}/${h.version}`);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("declares the pin itself on every turn when no override is set", () => {
+    vi.stubEnv("CODEX_CLIENT_VERSION", undefined);
+    try {
+      const h = codexAccountHeaders({ accessToken: "t", accountId: "a", requestBody: {} });
+      // Not a stale data-plane constant: the turn declares exactly what the
+      // account-verified pin says, and that pin is at or above the floor.
+      expect(h.version).toBe(CODEX_DEFAULT_CLIENT_VERSION);
+      expect(compareCodexVersions(h.version, CODEX_MIN_CLIENT_VERSION)).toBeGreaterThanOrEqual(0);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 

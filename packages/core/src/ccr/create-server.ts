@@ -218,6 +218,10 @@ export async function createCcrServer(options: CcrRunOptions = {}) {
           stream: data.stream ?? false,
           inputTokens: data.inputTokens || 0,
           // A failed attempt never produced confirmable usage; leave inclusive null.
+          // Deliberately NOT labelled usageEstimated even when the caller passed the
+          // router's tokenCount: the estimate label is success-only by design, and
+          // failed rows enter no token sum. Do not "fix" this asymmetry here —
+          // widen estimatedCount to failures instead, consciously, in one place.
           effectiveInputTokens: null,
           outputTokens: 0,
           cacheReadInputTokens: data.cacheReadInputTokens || 0,
