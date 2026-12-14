@@ -57,9 +57,24 @@ describe("effective input capture", () => {
     const req = request("/v1/messages");
     const row = await record(req, JSON.stringify({ type: "message", content: [{ type: "text", text: "ok" }] }));
     expect(row).toMatchObject({ inputTokens: 1000, effectiveInputTokens: null });
+    // The 1000 is the router's own count, never a provider-reported one: it must be
+    // labelled an estimate instead of reading as a precise, accountable total.
+    expect(row.usageEstimated).toBe(true);
+    expect(row.effectiveInputTokensSource).toBe("estimated");
     const summary = usageStore.query({ sessionId: req.id }).summary;
+    expect(summary.estimatedCount).toBe(1);
     expect(summary.totalEffectiveInputTokens).toBeNull();
     expect(summary.byProvider.fixture.effectiveInputTokens).toBeNull();
+  });
+
+  it("does not call a reported input an estimate even when the raw column fell back", async () => {
+    // input_tokens 0 with real cache counters: the inclusive total IS reported (55),
+    // so the row stays unflagged although `inputTokens` came from tokenCount.
+    const row = await record(request("/v1/messages"),
+      JSON.stringify({ type: "message", usage: { input_tokens: 0, cache_read_input_tokens: 50, cache_creation_input_tokens: 5 } }));
+    expect(row).toMatchObject({ inputTokens: 1000, effectiveInputTokens: 55 });
+    expect(row.usageEstimated).toBeUndefined();
+    expect(row.effectiveInputTokensSource).toBeUndefined();
   });
 
   it.each(["[DONE]", "EOF"])("publishes and persists Chat trailer usage exactly once at %s", async terminal => {
