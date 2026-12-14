@@ -18,18 +18,25 @@ afterAll(() => {
   rmSync(tempHome, { recursive: true, force: true });
 });
 
-vi.mock("../services/provider-health", () => ({ getHealthStore: () => ({ recordSuccess() {} }) }));
+// The failure path calls recordFailure/markRateLimited; without them the hook
+// throws inside its own try/catch and no usage row is written at all.
+vi.mock("../services/provider-health", () => ({
+  getHealthStore: () => ({ recordSuccess() {}, recordFailure() {}, markRateLimited() {} }),
+}));
 
 function request(pathname: string, stream = false) {
   const id = randomUUID();
   return { pathname, id, provider: "fixture", chatCompletionCapture: pathname === "/v1/chat/completions" ? {} : undefined, body: { model: "m", stream }, tokenCount: 1000,
     usageCacheKey: id, usageSessionId: id, clientContext: { usageScope: "request" }, clientType: "api" };
 }
-async function record(req: ReturnType<typeof request>, payload: string | ReadableStream, inclusiveProvider = false) {
+async function record(req: ReturnType<typeof request>, payload: string | ReadableStream, inclusiveProvider = false, statusCode = 200) {
   const hooks = new Map<string, Function>();
   registerRequestPipeline({ addHook(name: string, hook: Function) { if (!hooks.has(name)) hooks.set(name, hook); },
     providerService: { getProvider: () => ({ cacheMode: inclusiveProvider ? "inclusive" : "exclusive" }) } }, {});
-  const reply = { statusCode: 200 };
+  // Fastify has already fixed the status by the time onSend runs, so the failure
+  // is part of the reply the recording hook sees rather than something patched in
+  // afterwards.
+  const reply = { statusCode };
   const sent = await new Promise<string | ReadableStream>((resolve, reject) => hooks.get("onSend")!(req, reply, payload,
     (err: unknown, result: string | ReadableStream) => err ? reject(err) : resolve(result)));
   if (sent instanceof ReadableStream) await new Response(sent).text();
@@ -75,6 +82,25 @@ describe("effective input capture", () => {
     expect(row).toMatchObject({ inputTokens: 1000, effectiveInputTokens: 55 });
     expect(row.usageEstimated).toBeUndefined();
     expect(row.effectiveInputTokensSource).toBeUndefined();
+  });
+
+  it("leaves a failed turn unlabelled, because the estimate label means a successful turn's input", async () => {
+    // Deliberate scope limit. A hard-failed turn also has no usage frame, so its
+    // input column is the router's tokenCount — but the two `recordUsage` calls in
+    // api/routes.ts write failed attempts the same way and never label them, and a
+    // failed row enters no token sum. Restricting the label to successes keeps it
+    // meaning exactly one thing across every writer instead of labelling one of
+    // three paths that hold the same fact.
+    const req = request("/v1/messages");
+    const row = await record(req, JSON.stringify({ type: "message", content: [] }), false, 502);
+    expect(row).toMatchObject({ status: "error", inputTokens: 1000, effectiveInputTokens: null });
+    expect(row.usageEstimated).toBeUndefined();
+    expect(row.effectiveInputTokensSource).toBeUndefined();
+    const summary = usageStore.query({ sessionId: req.id }).summary;
+    expect(summary.estimatedCount).toBe(0);
+    expect(summary.errorCount).toBe(1);
+    // A failed row contributes nothing to the token totals either way.
+    expect(summary.totalEffectiveInputTokens).toBe(0);
   });
 
   it.each(["[DONE]", "EOF"])("publishes and persists Chat trailer usage exactly once at %s", async terminal => {

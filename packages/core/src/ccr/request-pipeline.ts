@@ -742,10 +742,16 @@ export function registerRequestPipeline(serverInstance: any, config: any): void 
       // precise-looking "129,124" for a turn that carried no usage at all, and
       // `estimatedCount` undercounts it. Flag it so the display can mark it and so
       // the unaccountable row behind a fail-closed daily total is identifiable.
-      // Only when nothing confirmable was captured — a row whose inclusive input
-      // came from real usage counters stays unflagged even if its raw column fell
-      // back to the estimate.
-      const inputIsRouterEstimate = !reportedInputTokens && !chat && rawInputTokens > 0 && effectiveInput.effectiveInputTokens === null;
+      // Two limits keep the label honest:
+      //  - only when nothing confirmable was captured: a row whose inclusive input
+      //    came from real usage counters stays unflagged even if its raw column fell
+      //    back to the estimate;
+      //  - only for successful turns. Every other writer of a failed attempt (the
+      //    two `recordUsage` calls in api/routes.ts, which pass the same tokenCount)
+      //    leaves its row unlabelled, and failed rows never enter a token sum, so
+      //    scoping to successes keeps the label meaning one thing everywhere.
+      const inputIsRouterEstimate = !isFailedRequest && !reportedInputTokens && !chat &&
+        rawInputTokens > 0 && effectiveInput.effectiveInputTokens === null;
       appendUsage({
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         timestamp: new Date().toISOString(),
