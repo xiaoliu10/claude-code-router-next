@@ -10,10 +10,15 @@ import {
   CODEX_BACKEND_BASE,
   CODEX_CALLBACK_PORTS,
   CODEX_DEFAULT_CLIENT_ID,
+  CODEX_DEFAULT_CLIENT_VERSION,
+  CODEX_MIN_CLIENT_VERSION,
   CODEX_LOGIN_SCOPES,
   CODEX_PROVIDER_NAME,
   CODEX_REFRESH_SCOPE,
   CODEX_TRANSFORMER_NAME,
+  assertCodexClientVersionFloor,
+  codexClientVersion,
+  compareCodexVersions,
   classifyCodexError,
   buildCodexAuthorizeUrl,
   createCodexPkce,
@@ -207,10 +212,10 @@ describe("dynamic models", () => {
 });
 
 describe("model discovery client version", () => {
-  it.each([undefined, "0.171.0"])("keeps query and headers aligned with default/env version %s", async (override) => {
+  it.each([undefined, "0.180.0"])("keeps query and headers aligned with default/env version %s", async (override) => {
     vi.stubEnv("CODEX_CLIENT_VERSION", override);
     try {
-      const expected = override ?? "0.170.0";
+      const expected = override ?? "0.177.4";
       const fetchImpl = vi.fn(async (url: string, init?: any) => {
         expect(new URL(url).searchParams.get("client_version")).toBe(expected);
         expect(init.headers.version).toBe(expected);
@@ -223,6 +228,27 @@ describe("model discovery client version", () => {
       });
       const models = await fetchCodexModels({ accessToken: "test-key", fetchImpl });
       expect(models.map(m => m.slug)).toEqual(["model-new"]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("keeps the pinned default at or above the verified floor (upstream hides newer models from older clients)", () => {
+    // 0.170.0 pinned default once made gpt-6.3-astra invisible to every CCR
+    // account while the real CLI (0.177.x) saw it first in the list.
+    expect(CODEX_DEFAULT_CLIENT_VERSION).toBe(CODEX_MIN_CLIENT_VERSION);
+    expect(compareCodexVersions(CODEX_DEFAULT_CLIENT_VERSION, CODEX_MIN_CLIENT_VERSION)).toBeGreaterThanOrEqual(0);
+  });
+
+  it("rejects an env override below the verified floor instead of silently shrinking the model list", () => {
+    vi.stubEnv("CODEX_CLIENT_VERSION", "0.170.0");
+    try {
+      expect(() => codexClientVersion()).toThrow(/below the verified floor/);
+      expect(() => assertCodexClientVersionFloor("0.177.3")).toThrow(/below the verified floor/);
+      expect(assertCodexClientVersionFloor("0.177.4")).toBe("0.177.4");
+      expect(assertCodexClientVersionFloor("0.178.0")).toBe("0.178.0");
+      expect(compareCodexVersions("0.9.9", "0.177.4")).toBeLessThan(0);
+      expect(compareCodexVersions("1.0.0", "0.177.4")).toBeGreaterThan(0);
     } finally {
       vi.unstubAllEnvs();
     }

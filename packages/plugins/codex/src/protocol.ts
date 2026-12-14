@@ -75,11 +75,21 @@ export const CODEX_RESET_CONSUME_PATH = "/backend-api/wham/rate-limit-reset-cred
 export const CODEX_WHAM_USAGE_PATH = "/backend-api/wham/usage";
 
 /**
+ * Minimum CLI version the pinned default may fall below. Upstream gates the
+ * account model list on client_version (newer slugs like `gpt-6.3-astra` are
+ * withheld from older clients — same gating class as the Gemini UA gate), so
+ * letting this drift behind the real CLI silently shrinks every account's
+ * model list. The floor test fails when the default is bumped below it; raise
+ * the floor only when the baseline is verified against a real account.
+ */
+export const CODEX_MIN_CLIENT_VERSION = "0.177.4";
+
+/**
  * UA/client_version gates which models the account list returns, so the
  * pinned default must stay reasonably new; env override exists for
  * maintenance without a code change.
  */
-export const CODEX_DEFAULT_CLIENT_VERSION = "0.170.0";
+export const CODEX_DEFAULT_CLIENT_VERSION = "0.177.4";
 
 /** Full Codex turn endpoint: backend base + /responses (pinned wire fact). */
 export const CODEX_UPSTREAM_URL = `${CODEX_BACKEND_BASE}/responses`;
@@ -118,7 +128,33 @@ export function codexIssuer(): string {
 }
 
 export function codexClientVersion(): string {
-  return process.env.CODEX_CLIENT_VERSION?.trim() || CODEX_DEFAULT_CLIENT_VERSION;
+  const raw = process.env.CODEX_CLIENT_VERSION?.trim() || CODEX_DEFAULT_CLIENT_VERSION;
+  return assertCodexClientVersionFloor(raw);
+}
+
+/** Numeric semver-ish comparison; equal → 0, a<b → negative, a>b → positive. */
+export function compareCodexVersions(a: string, b: string): number {
+  const pa = a.split(".").map((n) => Number.parseInt(n, 10) || 0);
+  const pb = b.split(".").map((n) => Number.parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (d !== 0) return d;
+  }
+  return 0;
+}
+
+/**
+ * Regression guard (exercised by the protocol tests): the shipped default
+ * must never regress below the verified floor, so a future cleanup cannot
+ * silently shrink every account's model list again.
+ */
+export function assertCodexClientVersionFloor(version: string): string {
+  if (compareCodexVersions(version, CODEX_MIN_CLIENT_VERSION) < 0) {
+    throw new Error(
+      `CODEX_CLIENT_VERSION ${version} is below the verified floor ${CODEX_MIN_CLIENT_VERSION}; upstream hides newer models from older clients.`,
+    );
+  }
+  return version;
 }
 
 export function codexUserAgent(
