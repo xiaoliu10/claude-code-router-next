@@ -735,6 +735,25 @@ export function registerRequestPipeline(serverInstance: any, config: any): void 
       }
 
       const inputCapture = hardFailed ? undefined : req.sourceInputUsage ?? chat?.inputUsage ?? req.wireInputUsage;
+      const effectiveInput = effectiveInputUsage(inputCapture);
+      // `req.tokenCount` is computed by the router, not reported by the provider.
+      // When it stands in for a usage frame that never arrived, the record's input
+      // column is an estimate wearing a reported number: the call list shows a
+      // precise-looking "129,124" for a turn that carried no usage at all, and
+      // `estimatedCount` undercounts it. Flag it so the display can mark it and so
+      // the unaccountable row behind a fail-closed daily total is identifiable.
+      // Two limits keep the label honest:
+      //  - only when nothing confirmable was captured: a row whose inclusive input
+      //    came from real usage counters stays unflagged even if its raw column fell
+      //    back to the estimate;
+      //  - only for successful turns. Every other writer of a failed attempt (the
+      //    two `recordUsage` calls in api/routes.ts, which pass the same tokenCount)
+      //    leaves its row unlabelled, and failed rows never enter a token sum, so
+      //    scoping to successes keeps the ROUTER-DERIVED label meaning one thing
+      //    everywhere. (The record may still be labelled estimated from other
+      //    sources — a provider-reported estimate applies to any status.)
+      const inputIsRouterEstimate = !isFailedRequest && !reportedInputTokens && !chat &&
+        rawInputTokens > 0 && effectiveInput.effectiveInputTokens === null;
       appendUsage({
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         timestamp: new Date().toISOString(),
@@ -747,13 +766,13 @@ export function registerRequestPipeline(serverInstance: any, config: any): void 
         // matches what the client was told. `unknown` in the UI looked like a
         // routing bug rather than a missing upstream echo.
         upstreamModel: chat?.model || req.upstreamModel || model || undefined,
-        ...(usage?.usage_estimated === true || inputCapture?.usage.estimated ? { usageEstimated: true } : {}),
+        ...(usage?.usage_estimated === true || inputCapture?.usage.estimated || inputIsRouterEstimate ? { usageEstimated: true } : {}),
         modelFamily: req.modelFamily || "",
         scenarioType: req.scenarioType || "default",
         clientType: req.clientType || detectClientType(req),
         stream: req.body?.stream ?? false,
         inputTokens: rawInputTokens,
-        ...effectiveInputUsage(inputCapture),
+        ...effectiveInput,
         outputTokens,
         cacheReadInputTokens,
         cacheCreationInputTokens: usage?.cache_creation_input_tokens || 0,
