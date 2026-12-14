@@ -678,8 +678,10 @@ async function handleFallback(
       sessionId: (req as any).sessionId || (req as any).usageSessionId || req.id,
       stream: (req.body as any).stream,
       // inputTokens is the router's tokenCount for non-Chat turns — an estimate.
-      // Deliberately NOT labelled usageEstimated: the estimate label is success-only
-      // (failed rows enter no token sum; see request-pipeline inputIsRouterEstimate).
+      // Deliberately NOT labelled usageEstimated: the ROUTER-DERIVED label is
+      // success-only, and failed rows enter no token sum (see request-pipeline
+      // inputIsRouterEstimate; a provider-reported estimate still applies to any
+      // status, which is why the scope is stated per-label, not per-column).
       // Do not "fix" this asymmetry here — widen estimatedCount consciously instead.
       inputTokens: req.chatCompletionCapture ? 0 : (req as any).tokenCount || 0,
       req,
@@ -974,7 +976,7 @@ async function handleFallback(
         sessionId: (req as any).sessionId || (req as any).usageSessionId || req.id,
         stream: (req.body as any).stream,
         // Same as the primary-attempt record above: tokenCount estimate for non-Chat,
-        // deliberately unlabelled (estimate label is success-only).
+        // deliberately unlabelled (the router-derived label is success-only).
         inputTokens: req.chatCompletionCapture ? 0 : (req as any).tokenCount || 0,
         req,
       });
