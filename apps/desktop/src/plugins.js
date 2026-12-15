@@ -3,7 +3,11 @@
 
   var ACTION_LABELS = { sync: '同步模型', usage: '刷新用量', disconnect: '断开连接' };
   var ACTIONS = Object.keys(ACTION_LABELS);
-  var CONNECTION_LABELS = { connected: '已连接', disconnected: '未连接', unknown: '未知' };
+  var CONNECTION_LABELS = {
+    connected: '已连接', disconnected: '未连接', unknown: '未知', expired: '登录已过期',
+    cooling: '限流冷却中', error: '连接异常', disabled: '未启用', awaitingFirstRequest: '已启用，等待首个请求',
+    configured: '已配置（未验证登录）', unconfigured: '未配置',
+  };
   var MANIFEST_ID = /^[a-z0-9][a-z0-9-]*$/i;
   var NPM_NAME = /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/;
   var INSTALLED = 'installed';
@@ -24,10 +28,17 @@
         return true;
       }).map(function (row) {
         if (view === INSTALLED) {
+          var state = row.loaded === true && typeof row.connectionState === 'string'
+            && Object.hasOwn(CONNECTION_LABELS, row.connectionState) ? row.connectionState : 'unknown';
+          if (row.id === 'workbuddy' && state !== 'configured' && state !== 'unconfigured') state = 'unknown';
+          var hasCatalog = ['connected', 'cooling', 'configured', 'awaitingFirstRequest'].includes(state);
           return {
             id: row.id, name: text(row.name) || row.id, version: text(row.version), loaded: row.loaded === true,
-            connectionState: row.connectionState === 'connected' || row.connectionState === 'disconnected'
-              ? row.connectionState : 'unknown',
+            connectionState: state,
+            models: hasCatalog && Array.isArray(row.models) ? Array.from(new Set(row.models.map(function (id) {
+              return text(id).trim();
+            }).filter(Boolean))) : null,
+            modelsPartial: row.modelsPartial === true,
             actions: row.loaded === true && MANIFEST_ID.test(row.id) && Array.isArray(row.actions)
               ? ACTIONS.filter(function (action) { return row.actions.indexOf(action) !== -1; }) : [],
           };
@@ -117,6 +128,28 @@
       container.appendChild(button);
     }
 
+    function renderSubscription(card, plugin) {
+      var summary = el('div', 'plugins-summary');
+      var state = plugin.connectionState;
+      var statusLabel = plugin.id === 'workbuddy' ? '订阅配置：' : '连接状态：';
+      var badge = el('strong', 'plugins-connection', statusLabel + CONNECTION_LABELS[state]);
+      badge.setAttribute('data-state', state);
+      summary.appendChild(badge);
+      if (plugin.models) {
+        var count = '可见模型 ' + plugin.models.length + ' 个';
+        summary.appendChild(el('span', 'plugins-count', count + (plugin.modelsPartial ? '（部分结果）' : '')));
+      } else if (plugin.loaded && !['disconnected', 'disabled', 'unconfigured', 'expired'].includes(state)) {
+        summary.appendChild(el('span', 'plugins-count', '模型列表暂不可用'));
+      }
+      card.appendChild(summary);
+      if (!plugin.models || !plugin.models.length) return;
+      var models = el('ul', 'plugins-models');
+      models.setAttribute('aria-label', plugin.name + ' 可见模型');
+      models.tabIndex = 0;
+      plugin.models.forEach(function (id) { models.appendChild(el('li', 'plugins-model', id)); });
+      card.appendChild(models);
+    }
+
     function renderList() {
       var current = views[view];
       list.textContent = '';
@@ -141,7 +174,7 @@
         if (!installedView && plugin.description) card.appendChild(el('p', 'card-message', plugin.description));
         var actions = el('div', 'plugins-actions');
         if (installedView) {
-          card.appendChild(el('p', 'card-message', '连接状态：' + CONNECTION_LABELS[plugin.connectionState]));
+          renderSubscription(card, plugin);
           plugin.actions.forEach(function (action) {
             addControl(actions, ACTION_LABELS[action], plugin.name, {
               cmd: 'plugin_action', args: { id: plugin.id, action: action }, label: ACTION_LABELS[action],
@@ -314,8 +347,8 @@
   // Browser preview uses the same DTOs and mutations entirely in memory.
   function createPreviewPlugins(delay) {
     var inventory = [
-      { id: 'codex', name: 'Codex', version: '1.0.0', loaded: true, actions: ['sync', 'usage', 'disconnect'], connectionState: 'connected' },
-      { id: 'workbuddy', name: 'WorkBuddy', version: '1.0.0', loaded: true, actions: [], connectionState: 'unknown' },
+      { id: 'codex', name: 'Codex', version: '1.0.0', loaded: true, actions: ['sync', 'usage', 'disconnect'], connectionState: 'connected', models: ['gpt-5', 'gpt-5-codex'] },
+      { id: 'workbuddy', name: 'WorkBuddy', version: '1.0.0', loaded: true, actions: [], connectionState: 'configured', models: ['auto'] },
       { id: 'local-example', name: 'local-example', version: '0.1.0', loaded: false, actions: [] },
     ];
     var catalog = [
@@ -359,6 +392,7 @@
           if (args.action === 'disconnect') {
             plugin.actions = [];
             plugin.connectionState = 'disconnected';
+            delete plugin.models;
           }
           return delay({ success: true });
         }

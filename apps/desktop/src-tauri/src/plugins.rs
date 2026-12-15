@@ -38,6 +38,7 @@ use crate::api::AdminClient;
 use reqwest::Method;
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::time::Duration;
 use tauri::WebviewWindow;
 
@@ -80,13 +81,25 @@ pub struct PluginInventoryEntry {
     #[serde(rename = "connectionState", skip_serializing_if = "Option::is_none")]
     pub connection_state: Option<ConnectionState>,
     pub actions: Vec<&'static str>,
+    /// An omitted catalog is unavailable. An empty array is a known empty catalog.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub models: Option<Vec<String>>,
+    #[serde(rename = "modelsPartial", skip_serializing_if = "std::ops::Not::not")]
+    pub models_partial: bool,
 }
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "camelCase")]
 pub enum ConnectionState {
     Connected,
     Disconnected,
+    Expired,
+    Cooling,
+    Error,
+    AwaitingFirstRequest,
+    Disabled,
+    Configured,
+    Unconfigured,
     Unknown,
 }
 
@@ -360,6 +373,8 @@ fn inventory_from(response: &Value) -> Result<PluginInventory, &'static str> {
             } else {
                 Vec::new()
             },
+            models: None,
+            models_partial: false,
         });
     }
     Ok(PluginInventory { plugins })
@@ -415,49 +430,168 @@ fn catalog_from(response: &Value) -> Result<PluginCatalog, &'static str> {
     Ok(PluginCatalog { plugins, partial })
 }
 
-// WorkBuddy's status handler can migrate local config. A passive inventory
-// read only queries status routes that are read-only. Qoder's two sites
-// together describe whether any account is connected to the plugin.
+// WorkBuddy's status handler can migrate config. Only read its managed entries.
 const STATUS_ROUTES: &[(&str, &[&str])] = &[
     ("codex", &["/api/codex/status"]),
     ("gemini-oauth", &["/api/gemini-oauth/status"]),
+    ("gemini-agy-acp", &["/api/gemini-agy-acp/status"]),
     ("kiro", &["/api/kiro/status"]),
     ("cursor", &["/api/cursor/status"]),
     ("grok", &["/api/grok/status"]),
     ("qoder", &["/api/qoder/status", "/api/qoder/cn/status"]),
+    ("workbuddy", &["/api/config"]),
 ];
 
-async fn connection_state(
+fn status_state(id: &str, body: &Value) -> ConnectionState {
+    use ConnectionState::*;
+    let cooling = |key: &str| {
+        body[key].as_u64().is_some_and(|until| {
+            i128::from(until) * 1_000_000 > time::OffsetDateTime::now_utc().unix_timestamp_nanos()
+        })
+    };
+    match id {
+        "gemini-agy-acp" => match (body["enabled"].as_bool(), body["loaded"].as_bool()) {
+            (Some(false), _) => Disabled,
+            (Some(true), Some(false)) => AwaitingFirstRequest,
+            (Some(true), Some(true)) => Connected,
+            _ => Unknown,
+        },
+        "gemini-oauth" | "kiro" => match body["connected"].as_bool() {
+            None => Unknown,
+            Some(true) if id == "gemini-oauth" && cooling("cooldownUntil") => Cooling,
+            Some(_)
+                if id == "gemini-oauth"
+                    && body["lastError"]["code"] == "gemini_oauth_reauth_required" =>
+            {
+                Expired
+            }
+            Some(_) if id == "gemini-oauth" && body["lastError"].is_object() => Error,
+            Some(true) => Connected,
+            Some(false) => Disconnected,
+        },
+        _ => match body["status"].as_str() {
+            Some("not_connected") => Disconnected,
+            Some("expired") => Expired,
+            Some("connected") if body["expired"] == true => Expired,
+            Some("connected" | "error") if cooling("coolingUntil") => Cooling,
+            Some("connected") => Connected,
+            Some("error") => Error,
+            _ => Unknown,
+        },
+    }
+}
+
+// Only the routing ID is part of the desktop contract. Object metadata, display
+// names, account records, and raw error messages never enter the IPC result.
+fn model_id(row: &Value) -> Option<&str> {
+    let id = row.as_str().or_else(|| row["id"].as_str())?;
+    (id.len() <= 256
+        && !id.is_empty()
+        && id.trim() == id
+        && !id.starts_with("sk-")
+        && !id.contains("://")
+        && id
+            .chars()
+            .all(|c| c.is_alphanumeric() || " ._-/:+()[]".contains(c)))
+    .then_some(id)
+}
+
+#[derive(Default)]
+struct ModelCatalog {
+    models: Option<Vec<String>>,
+    partial: bool,
+}
+
+impl ModelCatalog {
+    fn add_site(&mut self, body: &Value) {
+        let Some(rows) = body["models"].as_array() else {
+            self.partial = true;
+            return;
+        };
+        // Hidden preferences are per site. A different site may expose the same ID.
+        let hidden: HashSet<_> = body["hiddenModels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain(rows.iter().filter(|row| row["hidden"] == true))
+            .filter_map(model_id)
+            .collect();
+        let models = self.models.get_or_insert_with(Vec::new);
+        let mut seen: HashSet<_> = models.iter().map(String::as_str).collect();
+        let mut added = Vec::new();
+        for id in rows.iter().filter_map(model_id) {
+            if hidden.contains(id) || !seen.insert(id) {
+                continue;
+            }
+            // Keep a malformed response from creating an unbounded DOM list.
+            if models.len() + added.len() >= 1024 {
+                self.partial = true;
+                break;
+            }
+            added.push(id.to_owned());
+        }
+        models.extend(added);
+    }
+}
+
+fn workbuddy_summary(config: &Value) -> (ConnectionState, ModelCatalog) {
+    use ConnectionState::*;
+    let mut catalog = ModelCatalog::default();
+    let Some(entries) = config[crate::api::provider_list_key(config)].as_array() else {
+        return (Unknown, catalog);
+    };
+    let mut state = Unconfigured;
+    for entry in entries {
+        // Same site-specific managed markers as the desktop quota adapters.
+        let marker = match entry["name"].as_str() {
+            Some("workbuddy") => "ccr-managed-workbuddy",
+            Some("workbuddy-ai") => "ccr-managed-workbuddy-ai",
+            _ => continue,
+        };
+        let key = entry["api_key"]
+            .as_str()
+            .or_else(|| entry["apiKey"].as_str());
+        if entry["ccr_managed"] == true || key == Some(marker) {
+            state = Configured;
+            catalog.add_site(entry);
+        }
+    }
+    (state, catalog)
+}
+
+async fn subscription_probe(
     client: &AdminClient,
     id: &str,
     paths: &[&'static str],
-) -> ConnectionState {
+) -> (ConnectionState, ModelCatalog) {
     use ConnectionState::*;
-    let mut combined = Disconnected;
+    let mut catalog = ModelCatalog::default();
+    let mut state = Disconnected;
     for path in paths {
-        // The authenticated transport caps both the status body and read time.
-        let state = match client.quota_json(Method::GET, path, None).await {
-            Ok(body) if matches!(id, "kiro" | "gemini-oauth") => {
-                match body["connected"].as_bool() {
-                    Some(true) => Connected,
-                    Some(false) => Disconnected,
-                    _ => Unknown,
-                }
-            }
-            Ok(body) => match body["status"].as_str() {
-                Some("connected") => Connected,
-                Some("not_connected") => Disconnected,
-                _ => Unknown,
-            },
-            Err(_) => Unknown,
-        };
-        match state {
-            Connected => return Connected,
-            Unknown => combined = Unknown,
-            Disconnected => (),
+        let body = client
+            .quota_json(Method::GET, path, None)
+            .await
+            .unwrap_or(Value::Null);
+        if id == "workbuddy" {
+            return workbuddy_summary(&body);
         }
+        let site = status_state(id, &body);
+        match site {
+            Connected | Cooling | AwaitingFirstRequest => catalog.add_site(&body),
+            Unknown | Error => catalog.partial = true,
+            _ => (),
+        }
+        // Qoder reports independently for each site. Prefer a usable catalog
+        // regardless of which site is queried first.
+        state = match (state, site) {
+            (Connected, _) | (_, Connected) => Connected,
+            (Cooling, _) | (_, Cooling) => Cooling,
+            (Disconnected, next) => next,
+            (previous, Disconnected | Unknown) => previous,
+            (_, next) => next,
+        };
     }
-    combined
+    (state, catalog)
 }
 
 // ============================== Service ==============================
@@ -492,12 +626,15 @@ impl PluginsService {
             {
                 inventory.plugins[index].connection_state = Some(ConnectionState::Unknown);
                 let client = client.clone();
-                probes.spawn(async move { (index, connection_state(&client, id, paths).await) });
+                probes.spawn(async move { (index, subscription_probe(&client, id, paths).await) });
             }
         }
         while let Some(result) = probes.join_next().await {
-            if let Ok((index, state)) = result {
-                inventory.plugins[index].connection_state = Some(state);
+            if let Ok((index, (state, catalog))) = result {
+                let plugin = &mut inventory.plugins[index];
+                plugin.connection_state = Some(state);
+                plugin.models_partial = catalog.partial && catalog.models.is_some();
+                plugin.models = catalog.models;
             }
         }
         Ok(inventory)
@@ -836,7 +973,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn inventory_projects_only_connection_state_from_status() {
+    async fn inventory_projects_only_safe_status_fields_for_loaded_plugins() {
         for (id, path, reply, state) in [
             (
                 "codex",
@@ -866,7 +1003,7 @@ mod tests {
                 "grok",
                 "/api/grok/status",
                 response(json!({"status":"expired"})),
-                "unknown",
+                "expired",
             ),
             (
                 "codex",
@@ -883,7 +1020,7 @@ mod tests {
         ] {
             let mock = Mock::new(vec![
                 response(
-                    json!({"plugins":[installed_record(id, "1.0.0"), failed_record("qoder"), installed_record("unknown-plugin", "1.0.0"), installed_record("workbuddy", "1.0.0")]}),
+                    json!({"plugins":[installed_record(id, "1.0.0"), failed_record("qoder"), installed_record("unknown-plugin", "1.0.0"), failed_record("workbuddy")]}),
                 ),
                 reply,
             ]);
@@ -893,13 +1030,231 @@ mod tests {
                 .unwrap();
             let safe = serde_json::to_value(inventory).unwrap();
             assert_eq!(safe["plugins"][0]["connectionState"], state);
+            assert!(safe["plugins"][0].get("models").is_none());
             for index in 1..4 {
                 assert!(safe["plugins"][index].get("connectionState").is_none());
+                assert!(safe["plugins"][index].get("models").is_none());
             }
             assert!(!safe.to_string().contains("private"));
             let requests = mock.finish().await;
             assert_eq!(requests.len(), 2);
             assert!(requests[1].starts_with(&format!("GET {path} ")));
+        }
+    }
+
+    async fn inventory_row(id: &str, path: &str, reply: (u16, String)) -> Value {
+        let mock = Mock::new(vec![
+            response(json!({"plugins": [installed_record(id, "1.0.0")]})),
+            reply,
+        ]);
+        let inventory = PluginsService::new(Some(mock.client()))
+            .inventory()
+            .await
+            .unwrap();
+        let requests = mock.finish().await;
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].starts_with("GET /api/plugins "));
+        assert!(requests[1].starts_with(&format!("GET {path} ")));
+        let safe = serde_json::to_value(inventory).unwrap();
+        assert!(!safe.to_string().contains("private"));
+        safe["plugins"][0].clone()
+    }
+
+    #[tokio::test]
+    async fn inventory_filters_hidden_and_invalid_models_and_drops_identity_fields() {
+        for (id, path, state) in [
+            ("codex", "/api/codex/status", json!({"status":"connected"})),
+            ("kiro", "/api/kiro/status", json!({"connected":true})),
+            (
+                "gemini-oauth",
+                "/api/gemini-oauth/status",
+                json!({"connected":true}),
+            ),
+            (
+                "cursor",
+                "/api/cursor/status",
+                json!({"status":"connected"}),
+            ),
+            ("grok", "/api/grok/status", json!({"status":"connected"})),
+        ] {
+            let mut body = json!({
+                "models":["gpt-5", {"id":"vendor/model:1", "name":"private", "uid":"private"},
+                    "gpt-5", {"id":"private-hidden","hidden":true}, "private-muted", null, {},
+                    {"key":"private-key"}, {"name":"private"}, "", "  ", "private\n", "sk-private",
+                    "private@example.com", "https://private", "private,other", "x".repeat(257)],
+                "modelCount":99,"hiddenModels":["private-muted"], "email":"private", "accountId":"private",
+                "accounts":[{"uid":"private"}], "connectionId":"private", "usage":{"private":1}
+            });
+            body.as_object_mut()
+                .unwrap()
+                .extend(state.as_object().unwrap().clone());
+            let row = inventory_row(id, path, response(body)).await;
+            assert_eq!(row["models"], json!(["gpt-5", "vendor/model:1"]));
+            assert_eq!(row["connectionState"], "connected");
+            assert!(row.get("modelsPartial").is_none());
+        }
+        let empty = inventory_row(
+            "grok",
+            "/api/grok/status",
+            response(json!({
+                "status":"connected", "models":[{"id":"private-hidden", "hidden":true}]
+            })),
+        )
+        .await;
+        assert_eq!(empty["models"], json!([]));
+    }
+
+    #[test]
+    fn oversized_catalog_marks_visible_count_as_partial() {
+        let mut catalog = ModelCatalog::default();
+        let models: Vec<_> = (0..1025).map(|n| format!("model-{n}")).collect();
+        catalog.add_site(&json!({"models": models}));
+        assert!(catalog.partial);
+        assert_eq!(catalog.models.unwrap(), models[..1024]);
+    }
+
+    #[tokio::test]
+    async fn inventory_does_not_offer_stale_models_after_disconnect_or_failed_status() {
+        for (status, state) in [
+            ("not_connected", "disconnected"),
+            ("error", "error"),
+            ("expired", "expired"),
+            ("private", "unknown"),
+        ] {
+            let row = inventory_row(
+                "codex",
+                "/api/codex/status",
+                response(json!({
+                    "status":status, "lastError":"private", "models":["private-stale"]
+                })),
+            )
+            .await;
+            assert_eq!(row["connectionState"], state);
+            assert!(row.get("models").is_none());
+        }
+        assert_eq!(
+            status_state("cursor", &json!({"status":"connected","expired":true})),
+            ConnectionState::Expired
+        );
+        assert_eq!(
+            status_state(
+                "gemini-oauth",
+                &json!({"connected":true,"lastError":{"code":"gemini_oauth_reauth_required"}})
+            ),
+            ConnectionState::Expired
+        );
+        assert_eq!(
+            status_state(
+                "gemini-oauth",
+                &json!({"connected":true,"cooldownUntil":u64::MAX})
+            ),
+            ConnectionState::Cooling
+        );
+    }
+
+    #[tokio::test]
+    async fn agy_status_requires_both_settings_and_transport_and_skips_unloaded_manifests() {
+        let id = "gemini-agy-acp";
+        for (enabled, loaded, state, catalog) in [
+            (Some(false), Some(true), "disabled", false),
+            (Some(true), Some(false), "awaitingFirstRequest", true),
+            (Some(true), Some(true), "connected", true),
+            (Some(true), None, "unknown", false),
+            (None, Some(true), "unknown", false),
+        ] {
+            let row = inventory_row(id, "/api/gemini-agy-acp/status", response(json!({
+                "enabled":enabled, "loaded":loaded, "accountEmail":"private", "binary":"private",
+                "apiKeyFingerprint":"private", "lastError":{"message":"private"},
+                "models":[{"id":"gemini-pro", "name":"private"},{"id":"private-hidden"}], "hiddenModels":["private-hidden"]
+            }))).await;
+            assert_eq!(row["connectionState"], state);
+            assert_eq!(row["actions"], json!([]));
+            assert_eq!(
+                row["models"],
+                if catalog {
+                    json!(["gemini-pro"])
+                } else {
+                    Value::Null
+                }
+            );
+        }
+        let mock = Mock::new(vec![response(json!({"plugins":[failed_record(id)]}))]);
+        let inventory = PluginsService::new(Some(mock.client()))
+            .inventory()
+            .await
+            .unwrap();
+        assert!(!inventory.plugins[0].loaded);
+        assert_eq!(inventory.plugins[0].connection_state, None);
+        assert_eq!(mock.finish().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn workbuddy_reads_only_config_and_never_infers_login_from_managed_entries() {
+        for key in ["Providers", "providers"] {
+            let config = json!({key:[
+                {"name":"other","ccr_managed":true, "models":["private-other"]},
+                {"name":"workbuddy", "ccr_managed":true, "models":["cn", "shared"],"api_key":"private", "uid":"private"},
+                {"name":"workbuddy-ai", "apiKey":"ccr-managed-workbuddy-ai", "models":["shared","intl"],"accounts":["private"]}
+            ], "APIKEY":"private", "Clients":{"pi":{"key":"private"}}});
+            let row = inventory_row("workbuddy", "/api/config", response(config)).await;
+            assert_eq!(row["connectionState"], "configured");
+            assert_eq!(row["models"], json!(["cn", "shared", "intl"]));
+            assert_eq!(row["actions"], json!(["sync", "usage"]));
+        }
+        let unmanaged = json!({"Providers":[
+            {"name":"workbuddy", "api_key":"private", "models":["private"]},
+            {"name":"workbuddy-ai", "api_key":"ccr-managed-workbuddy", "models":["private"]},
+            {"name":"other", "api_key":"ccr-managed-workbuddy-ai", "models":["private"]}
+        ]});
+        for (reply, state) in [
+            (response(unmanaged), "unconfigured"),
+            (response(json!({"Providers":{}})), "unknown"),
+            ((503, "private".into()), "unknown"),
+        ] {
+            let row = inventory_row("workbuddy", "/api/config", reply).await;
+            assert_eq!(row["connectionState"], state);
+            assert!(row.get("models").is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn qoder_unions_visible_site_models_and_keeps_partial_success() {
+        let intl = response(
+            json!({"status":"connected", "connectionId":"private", "models":[
+                {"id":"shared", "name":"private"}, {"id":"intl"}, {"id":"cn", "hidden":true}
+            ]}),
+        );
+        let cn = response(
+            json!({"status":"connected", "account":"private", "models":[{"id":"shared"}, {"id":"cn"}]}),
+        );
+        let failed = (503, "private".to_owned());
+        for (first, second, expected, partial) in [
+            (
+                intl.clone(),
+                cn.clone(),
+                json!(["shared", "intl", "cn"]),
+                false,
+            ),
+            (intl, failed.clone(), json!(["shared", "intl"]), true),
+            (failed, cn, json!(["shared", "cn"]), true),
+        ] {
+            let mock = Mock::new(vec![
+                response(json!({"plugins":[installed_record("qoder", "1.0.0")]})),
+                first,
+                second,
+            ]);
+            let inventory = PluginsService::new(Some(mock.client()))
+                .inventory()
+                .await
+                .unwrap();
+            assert_eq!(mock.finish().await.len(), 3);
+            assert!(!serde_json::to_string(&inventory)
+                .unwrap()
+                .contains("private"));
+            let row = &inventory.plugins[0];
+            assert_eq!(row.connection_state, Some(ConnectionState::Connected));
+            assert_eq!(json!(row.models), expected);
+            assert_eq!(row.models_partial, partial);
         }
     }
 
