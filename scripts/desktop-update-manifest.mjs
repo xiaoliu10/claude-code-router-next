@@ -41,6 +41,15 @@ export function sha256Hex(data) {
   return createHash('sha256').update(data).digest('hex');
 }
 
+function compareDesktopVersions(a, b) {
+  const pa = a.split('.').map(Number);
+  const pb = b.split('.').map(Number);
+  for (let i = 0; i < 3; i++) {
+    if (pa[i] !== pb[i]) return pa[i] < pb[i] ? -1 : 1;
+  }
+  return 0;
+}
+
 // Structural validation shared by carry and verify-feed. Returns the manifest
 // or throws with a precise reason.
 export function validateManifest(manifestBytes) {
@@ -82,7 +91,7 @@ export function validateManifest(manifestBytes) {
 // List releases with their asset names (name is enough; digests come from the
 // asset API when needed).
 export function listReleases() {
-  return ghJson(['api', 'repos/' + REPO + '/releases?per_page=100', '--jq', '.'])
+  return ghJson(['api', 'repos/' + REPO + '/releases?per_page=100', '--paginate', '--jq', '.'])
     .map((rel) => ({
       tagName: rel.tag_name, draft: rel.draft, prerelease: rel.prerelease,
       assets: (rel.assets || []).map((a) => a.name),
@@ -135,10 +144,25 @@ export async function carry({ targetTag, upload = false, outDir }) {
   check('source-installer-present', source.assets.includes(srcInstaller), srcInstaller);
   check('source-sig-present', source.assets.includes(srcInstaller + '.sig'), srcInstaller + '.sig');
 
+  const failed = report.checks.filter((c) => !c.ok);
+  if (failed.length) {
+    throw new Error('source checks failed, refusing to continue: ' + failed.map((c) => c.name).join(', '));
+  }
+
   if (upload) {
     // Refuse to clobber an existing differing asset on the target.
     const target = releases.find((rel) => rel.tagName === targetTag);
     if (!target) throw new Error('target release ' + targetTag + ' not found');
+    // If the target already ships a NEWER installer than the carried manifest
+    // announces, carrying would pin desktop clients to the older version.
+    const newerInstaller = (target.assets || []).find((n) => {
+      const m = n.match(/^CCR-Desktop_(\d+\.\d+\.\d+)_x64-setup\.exe$/);
+      return m && compareDesktopVersions(m[1], manifest.version) > 0;
+    });
+    if (newerInstaller) {
+      throw new Error('target ' + targetTag + ' already ships a newer desktop installer (' + newerInstaller +
+        '); stage the real manifest via apps/desktop/scripts/desktop-update-release.mjs instead of carrying ' + manifest.version);
+    }
     if ((target.assets || []).includes('desktop-update.json')) {
       const scratch = join(outDir, '.existing');
       mkdirSync(scratch, { recursive: true });

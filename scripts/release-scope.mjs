@@ -9,11 +9,19 @@
 //   - when the desktop bundle is unchanged, the previous signed
 //     desktop-update.json must be carried forward onto the new release so the
 //     fixed updater feed keeps working.
-// Comment-only/whitespace-only diffs in the shared runtime do NOT count as
-// behaviour changes. Detection is intentionally conservative: anything the
-// classifier cannot prove is a comment is treated as a behaviour change.
+//
+// Behaviour-change detection compares each changed file's source with comments
+// stripped (via the TypeScript compiler), so template-literal text that starts
+// with "//" is NOT mistaken for a comment. Whitespace-only changes count as
+// non-behaviour. The comparison runs against the WORKING TREE (what release.sh
+// publishes), including untracked files: a new shared-runtime file is always a
+// behaviour change.
 
 import { execFileSync } from 'node:child_process';
+import { readFileSync, realpathSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import ts from 'typescript';
 
 const STABLE_SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
@@ -54,49 +62,50 @@ export function classifyFile(path) {
   if (path.startsWith('packages/core/src/') || path.startsWith('packages/shared/src/')) {
     return 'shared-core';
   }
-  return 'cli';
+  return 'other';
 }
 
-// True when every added/removed line of a single-file unified diff is a
-// comment, a blank line, or block-comment scaffolding. Fails closed: an empty
-// diff, a binary-looking diff, or any code-looking line returns false.
-export function isCommentOnlyDiff(diffText) {
-  if (typeof diffText !== 'string' || diffText.length === 0) return false;
-  let sawChange = false;
-  for (const raw of diffText.split('\n')) {
-    // Skip file headers before the +/- classification: "--- a/x" and "+++ b/x"
-    // also start with '-'/'+' but are not changed lines.
-    if (raw.startsWith('--- ') || raw.startsWith('+++ ')) continue;
-    let body;
-    if (raw.startsWith('+')) body = raw.slice(1);
-    else if (raw.startsWith('-')) body = raw.slice(1);
-    else continue; // diff headers, @@ hunks, context lines
-    const t = body.trim();
-    if (t === '') continue; // blank line changes carry no behaviour
-    if (t.startsWith('//')) { sawChange = true; continue; }
-    if (t.startsWith('/*') || t.startsWith('* ') || t === '*' || t === '*/') {
-      sawChange = true; continue;
-    }
-    return false; // looks like real code -> behaviour change
+// Strip every comment (leading + trailing trivia ranges) from TS/JS source and
+// normalize whitespace. Files whose stripped forms are equal differ only in
+// comments and/or whitespace, i.e. no behaviour change. Non-TS extensions fall
+// back to a plain whitespace-normalized comparison (fail closed for anything
+// we cannot parse: content that differs stays a behaviour change).
+export function stripComments(text, fileName) {
+  if (!/\.(tsx?|jsx?|mts?|cts|mjs|cjs)$/.test(fileName)) {
+    return text.replace(/\s+/g, ' ').trim();
   }
-  return sawChange;
+  const sf = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, /*setParentNodes*/ false);
+  // Collect EVERY comment range once by walking all full-start positions of
+  // nodes plus the file start; duplicates are harmless (second slice is a no-op
+  // once the range is removed), but overlapping removals must go end-first.
+  const positions = [0];
+  const visit = (node) => {
+    positions.push(node.getFullStart(), node.end);
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  const ranges = [];
+  for (const pos of positions) {
+    for (const r of ts.getLeadingCommentRanges(sf.text, pos) || []) ranges.push(r);
+    for (const r of ts.getTrailingCommentRanges(sf.text, pos) || []) ranges.push(r);
+  }
+  ranges.sort((a, b) => b.pos - a.pos);
+  let out = sf.text;
+  let lastPos = Infinity;
+  for (const r of ranges) {
+    if (r.end > lastPos) continue; // inside an already-removed range
+    if (r.kind === ts.SyntaxKind.SingleLineCommentTrivia || r.kind === ts.SyntaxKind.MultiLineCommentTrivia) {
+      out = out.slice(0, r.pos) + out.slice(r.end);
+      lastPos = r.pos;
+    }
+  }
+  return out.replace(/\s+/g, ' ').trim();
 }
 
-// Select the release a desktop-update.json should be carried forward from:
-// the newest release (project tag order) that still owns a complete signed
-// desktop asset set and is not the target itself.
-export function pickSourceRelease(releases, excludeTag) {
-  const usable = (releases || []).filter((rel) => {
-    if (!rel || typeof rel.tagName !== 'string') return false;
-    if (rel.tagName === excludeTag) return false;
-    if (!parseProjectTag(rel.tagName)) return false;
-    const names = rel.assets || [];
-    const hasInstaller = names.some((n) => /^CCR-Desktop_.+_x64-setup\.exe$/.test(n));
-    const hasSig = names.some((n) => n.endsWith('.sig'));
-    return names.includes('desktop-update.json') && hasInstaller && hasSig;
-  });
-  usable.sort((a, b) => compareProjectTags(b.tagName, a.tagName));
-  return usable[0] || null;
+// True when the two versions of a file differ only in comments/whitespace.
+export function isCommentOnlyChange(prevText, headText, fileName) {
+  if (prevText === undefined) return false; // new file -> behaviour change
+  return stripComments(prevText, fileName) === stripComments(headText, fileName);
 }
 
 export function requiredDesktopAction({
@@ -117,28 +126,85 @@ function runGit(root, args) {
   return execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 }
 
-function readDesktopVersionAt(root, ref) {
-  const toml = runGit(root, ['show', ref + ':apps/desktop/src-tauri/Cargo.toml']);
-  const m = toml.match(/^version\s*=\s*"([^"]+)"/m);
-  if (!m || !isStableSemver(m[1])) throw new Error('cannot read desktop version from ' + ref);
-  return m[1];
+function gitShowOrNull(root, ref, file) {
+  try {
+    return runGit(root, ['show', ref + ':' + file]);
+  } catch {
+    return undefined;
+  }
+}
+
+// The desktop version that actually ships lives in tauri.conf.json (installer
+// asset name + desktop-update.json version); Cargo.toml must agree with it.
+const DESKTOP_VERSION_FILES = [
+  'apps/desktop/src-tauri/tauri.conf.json',
+  'apps/desktop/src-tauri/Cargo.toml',
+];
+
+function readDesktopVersions(root, ref, readWorkingTree) {
+  const versions = DESKTOP_VERSION_FILES.map((file) => {
+    let text;
+    if (readWorkingTree) {
+      try {
+        text = readFileSync(join(root, file), 'utf8');
+      } catch {
+        throw new Error('cannot read working-tree file ' + file);
+      }
+    } else {
+      text = gitShowOrNull(root, ref, file);
+      if (text === undefined) throw new Error('cannot read ' + file + ' from ' + ref);
+    }
+    if (file.endsWith('.json')) {
+      const v = JSON.parse(text).version;
+      if (!isStableSemver(v)) throw new Error('bad desktop version in ' + file + ' @ ' + (readWorkingTree ? 'worktree' : ref));
+      return v;
+    }
+    const m = text.match(/^version\s*=\s*"([^"]+)"/m);
+    if (!m || !isStableSemver(m[1])) throw new Error('bad desktop version in ' + file + ' @ ' + (readWorkingTree ? 'worktree' : ref));
+    return m[1];
+  });
+  if (versions[0] !== versions[1]) {
+    throw new Error('desktop version mismatch: tauri.conf.json=' + versions[0] + ' Cargo.toml=' + versions[1]);
+  }
+  return versions[0];
 }
 
 // Gate entry point. Returns a report object.
-export function computeReleaseScope({ root, prevTag, acknowledged = false }) {
+//   prevTag    newest project tag strictly older than the release being made
+//   maxTag     the release tag itself; prevTag must be strictly older
+// The diff covers prevTag..WORKING TREE (tracked + untracked), because
+// release.sh publishes the working tree.
+export function computeReleaseScope({ root, prevTag, maxTag, acknowledged = false }) {
   if (!parseProjectTag(prevTag)) {
     throw new Error('prev tag ' + JSON.stringify(prevTag) + ' is not a stable project tag');
   }
-  const changed = runGit(root, ['diff', '--name-only', prevTag + '..HEAD'])
+  if (maxTag !== undefined) {
+    if (!parseProjectTag(maxTag)) throw new Error('max tag ' + JSON.stringify(maxTag) + ' is not a stable project tag');
+    if (compareProjectTags(prevTag, maxTag) >= 0) {
+      throw new Error('prev tag ' + prevTag + ' is not strictly older than ' + maxTag + ' (self-comparison would no-op the gate)');
+    }
+  }
+  const tracked = runGit(root, ['diff', '--name-only', prevTag])
     .split('\n').map((s) => s.trim()).filter(Boolean);
-  const scope = { docs: [], desktop: [], plugin: [], 'shared-core': [], cli: [], other: [] };
+  const untracked = runGit(root, ['ls-files', '--others', '--exclude-standard'])
+    .split('\n').map((s) => s.trim()).filter(Boolean);
+  const changed = [...new Set([...tracked, ...untracked])];
+  if (changed.length === 0) {
+    throw new Error('empty change set vs ' + prevTag + ' — nothing to classify; refusing to pass the gate vacuously');
+  }
+  const scope = { docs: [], desktop: [], plugin: [], 'shared-core': [], other: [] };
   for (const file of changed) scope[classifyFile(file)].push(file);
 
-  const sharedCoreBehaviorChange = scope['shared-core'].some((file) =>
-    !isCommentOnlyDiff(runGit(root, ['diff', prevTag + '..HEAD', '--', file])));
+  const headText = (file) => {
+    try { return readFileSync(join(root, file), 'utf8'); } catch { return undefined; }
+  };
+  const sharedCoreBehaviorChange = scope['shared-core'].some((file) => {
+    const prev = gitShowOrNull(root, prevTag, file);
+    return !isCommentOnlyChange(prev, headText(file), file);
+  });
 
-  const desktopPrev = readDesktopVersionAt(root, prevTag);
-  const desktopHead = readDesktopVersionAt(root, 'HEAD');
+  const desktopPrev = readDesktopVersions(root, prevTag, false);
+  const desktopHead = readDesktopVersions(root, undefined, true);
   const desktopVersionChanged = desktopPrev !== desktopHead;
 
   const report = {
@@ -156,7 +222,19 @@ export function computeReleaseScope({ root, prevTag, acknowledged = false }) {
   return report;
 }
 
-if (process.argv[1] && process.argv[1].endsWith('release-scope.mjs')) {
+export function isMainEntry(importMetaUrl) {
+  if (!process.argv[1]) return false;
+  try {
+    // Node reports import.meta.url through the real path (macOS /tmp -> /private/tmp),
+    // so resolve argv[1] through realpath before comparing.
+    return importMetaUrl === pathToFileURL(realpathSync(resolve(process.argv[1]))).href;
+  } catch (error) {
+    console.error('isMainEntry check failed:', error && error.message);
+    return false;
+  }
+}
+
+if (isMainEntry(import.meta.url)) {
   const args = process.argv.slice(2);
   const get = (name) => {
     const i = args.indexOf(name);
@@ -164,18 +242,20 @@ if (process.argv[1] && process.argv[1].endsWith('release-scope.mjs')) {
   };
   const root = get('--root');
   const prevTag = get('--prev');
-  if (!root || !prevTag) {
-    console.error('usage: node scripts/release-scope.mjs scope --root <repo> --prev <tag> [--ack]');
+  const maxTag = get('--max-tag');
+  if (args[0] !== 'scope' || !root || !prevTag) {
+    console.error('usage: node scripts/release-scope.mjs scope --root <repo> --prev <tag> [--max-tag <tag>] [--ack]');
     process.exit(2);
   }
-  const ack = args.includes('--ack') || Boolean(process.env.DESKTOP_SCOPE_ACK);
-  if (process.env.DESKTOP_SCOPE_ACK && !args.includes('--ack')) {
-    console.error('set --ack together with DESKTOP_SCOPE_ACK=<reason>');
+  const ackEnv = process.env.DESKTOP_SCOPE_ACK;
+  const ack = args.includes('--ack');
+  if ((ackEnv !== undefined || ack) && (!ackEnv || !ackEnv.trim())) {
+    console.error('DESKTOP_SCOPE_ACK requires a non-empty documented reason, e.g. DESKTOP_SCOPE_ACK="<理由>"');
     process.exit(2);
   }
   let report;
   try {
-    report = computeReleaseScope({ root, prevTag, acknowledged: ack });
+    report = computeReleaseScope({ root, prevTag, maxTag, acknowledged: ack });
   } catch (error) {
     console.error('release scope gate error: ' + error.message);
     process.exit(1);

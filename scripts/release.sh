@@ -699,13 +699,20 @@ validate_release_docs
 # desktop bundle; an unchanged desktop bundle must carry the previous signed
 # update manifest forward. See scripts/release-scope.mjs for the classification
 # rules and DESKTOP_SCOPE_ACK for the documented escape hatch.
-PREV_TAG="$(git -C "$ROOT_DIR" describe --tags --abbrev=0 2>/dev/null || true)"
+# PREV_TAG must be strictly OLDER than the release being made: a tag on HEAD
+# would make the diff empty and pass the gate vacuously.
+PREV_TAG="$(git -C "$ROOT_DIR" tag --merged HEAD --sort=-v:refname | grep -v "^v${VERSION}$" | head -1)"
 if [ -n "$PREV_TAG" ]; then
   echo ""
-  echo "校验 Desktop 发布范围（对比 $PREV_TAG..HEAD）..."
-  node "$ROOT_DIR/scripts/release-scope.mjs" scope --root "$ROOT_DIR" --prev "$PREV_TAG" ${DESKTOP_SCOPE_ACK:+--ack}
+  echo "校验 Desktop 发布范围（对比 $PREV_TAG..工作区）..."
+  node "$ROOT_DIR/scripts/release-scope.mjs" scope --root "$ROOT_DIR" --prev "$PREV_TAG" --max-tag "v${VERSION}" ${DESKTOP_SCOPE_ACK:+--ack}
 else
-  echo "未找到历史 tag，跳过 Desktop 发布范围校验。"
+  # Fail closed: distinguish "first release ever" from "history unavailable".
+  if [ -n "$(git -C "$ROOT_DIR" tag -l | head -1)" ]; then
+    echo "❌ 存在历史 tag 但未能确定基准版本（浅克隆/未拉取 tag 或版本比较失败），中止发布。" >&2
+    exit 1
+  fi
+  echo "首个发布，无历史 tag，跳过 Desktop 发布范围校验。"
 fi
 
 # Run release steps

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  classifyFile, isCommentOnlyDiff,
+  classifyFile, isCommentOnlyChange, stripComments,
   compareProjectTags, parseProjectTag, requiredDesktopAction,
 } from '../../../scripts/release-scope.mjs';
 import { validateManifest, pickCarrySource, isMainEntry } from '../../../scripts/desktop-update-manifest.mjs';
@@ -12,37 +12,13 @@ test('classifyFile routes shared runtime, desktop, plugins and docs', () => {
   assert.equal(classifyFile('apps/desktop/src/quota.js'), 'desktop');
   assert.equal(classifyFile('apps/desktop/src-tauri/src/main.rs'), 'desktop');
   assert.equal(classifyFile('packages/plugins/codex/src/plugin.ts'), 'plugin');
-  assert.equal(classifyFile('packages/cli/src/cli.ts'), 'cli');
+  assert.equal(classifyFile('packages/cli/src/cli.ts'), 'other');
   assert.equal(classifyFile('README.md'), 'docs');
   assert.equal(classifyFile('docs/design/x.md'), 'docs');
   assert.equal(classifyFile('CHANGELOG.md'), 'docs');
 });
 
 const DIFF_HEADERS = ['diff --git a/f b/f', 'index 111..222 100644', '@@ -1,3 +1,4 @@'];
-
-test('isCommentOnlyDiff: comment-only change is true, code change is false', () => {
-  const commentOnly = [
-    ...DIFF_HEADERS,
-    '--- a/packages/core/src/api/routes.ts',
-    '+++ b/packages/core/src/api/routes.ts',
-    ' // old comment',
-    '+ // new comment',
-    '+ // another line',
-  ].join('\n');
-  assert.equal(isCommentOnlyDiff(commentOnly), true);
-  const codeChange = [
-    ...DIFF_HEADERS,
-    ' const x = 1;',
-    '+ const x = 2;',
-  ].join('\n');
-  assert.equal(isCommentOnlyDiff(codeChange), false);
-  // Block comment scaffolding only
-  const blockOnly = [...DIFF_HEADERS, '-/* header', '+/* header', '+ * line', '+ */'].join('\n');
-  assert.equal(isCommentOnlyDiff(blockOnly), true);
-  // Empty and junk fail closed
-  assert.equal(isCommentOnlyDiff(''), false);
-  assert.equal(isCommentOnlyDiff(undefined), false);
-});
 
 test('project tag parsing and numeric comparison', () => {
   assert.deepEqual(parseProjectTag('v2.3.2458'), [2, 3, 2458]);
@@ -69,6 +45,46 @@ test('pickCarrySource chooses newest complete signed desktop set and skips targe
   assert.equal(pickCarrySource([], 'v1.0.0'), null);
 });
 
+test('isCommentOnlyChange: TS comment stripping distinguishes comments from code', () => {
+  const file = 'routes.ts';
+  // Comment-only change -> true
+  assert.equal(isCommentOnlyChange(
+    'const x = 1; // old\n',
+    'const x = 1; // new comment\n',
+    file), true);
+  // Whitespace-only change -> true
+  assert.equal(isCommentOnlyChange('const  x = 1;\n', 'const x = 1;\n', file), true);
+  // Block comment change -> true
+  assert.equal(isCommentOnlyChange(
+    '/* old */ const x = 1;\n',
+    '/* new multi\n line */ const x = 1;\n',
+    file), true);
+  // Real code change -> false, even when the added line LOOKS like a comment
+  assert.equal(isCommentOnlyChange(
+    'const x = 1;\n',
+    'const x = 1;\nconst msg = "// not a comment inside a string";\n',
+    file), false);
+  // Template literal with //-leading line changed -> false (stripping must not eat it)
+  assert.equal(isCommentOnlyChange(
+    'const t = `// a\n// b`;\n',
+    'const t = `// a\n// CHANGED`;\n',
+    file), false);
+  // Behaviour line change -> false
+  assert.equal(isCommentOnlyChange('const x = 1;\n', 'const x = 2;\n', file), false);
+  // New file -> behaviour change
+  assert.equal(isCommentOnlyChange(undefined, 'const x = 1;\n', file), false);
+  // Non-TS file falls back to whitespace-normalized comparison
+  assert.equal(isCommentOnlyChange('a  b\n', 'a b\n', 'notes.txt'), true);
+  assert.equal(isCommentOnlyChange('a b\n', 'a c\n', 'notes.txt'), false);
+  // stripComments sanity
+  assert.equal(stripComments('// hi\nconst x = 1;\n', 'a.ts'), 'const x = 1;');
+});
+
+test('classifyFile: unknown paths land in other, not cli', () => {
+  assert.equal(classifyFile('scripts/release.sh'), 'other');
+  assert.equal(classifyFile('package.json'), 'other');
+  assert.equal(classifyFile('.github/workflows/ci.yml'), 'other');
+});
 test('requiredDesktopAction matrix', () => {
   assert.deepEqual(requiredDesktopAction({ sharedCoreBehaviorChange: true, desktopVersionChanged: false, acknowledged: false, hasSourceRelease: true }),
     { action: 'ship-desktop-required', fatal: true });
