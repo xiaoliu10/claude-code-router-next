@@ -137,6 +137,26 @@ export const readConfigFile = async () => {
   }
 };
 
+// Non-exiting, non-writing, non-logging config reader for health probes.
+// The bootstrap reader above auto-creates a default config on ENOENT; a probe
+// must never mutate the user's configuration just to find the service port.
+export const readConfigFileSafe = async (jsonPath: string = CONFIG_FILE) => {
+  const raw = await fs.readFile(jsonPath, "utf-8");
+  let parsed: unknown;
+  try {
+    parsed = JSON5.parse(raw);
+  } catch (cause) {
+    throw Object.assign(new Error("Failed to parse config file"), {
+      code: "CCR_CONFIG_INVALID",
+      cause,
+    });
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("config root is not an object");
+  }
+  return interpolateEnvVars(parsed);
+};
+
 export const backupConfigFile = async () => {
   try {
     if (await fs.access(CONFIG_FILE).then(() => true).catch(() => false)) {
