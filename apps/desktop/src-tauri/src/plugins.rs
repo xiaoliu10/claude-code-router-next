@@ -452,8 +452,22 @@ fn status_state(id: &str, body: &Value) -> ConnectionState {
     match id {
         "gemini-agy-acp" => match (body["enabled"].as_bool(), body["loaded"].as_bool()) {
             (Some(false), _) => Disabled,
-            (Some(true), Some(false)) => AwaitingFirstRequest,
+            (Some(true), _) if body["installing"] == true => AwaitingFirstRequest,
+            (Some(true), _) if body["installError"].is_object() => Error,
+            (Some(true), Some(false)) if body["binaryFound"] == true || !body["binary"].is_null() => AwaitingFirstRequest,
+            (Some(true), Some(false)) => Unknown,
+            (Some(true), Some(true)) if body["lastError"].is_object() => Error,
             (Some(true), Some(true)) => Connected,
+            _ => Unknown,
+        },
+        "codex" => match body["status"].as_str() {
+            Some("not_connected") => Disconnected,
+            Some("expired") => Expired,
+            Some("error") if cooling("coolingUntil") => Cooling,
+            Some("error") => Error,
+            Some("connected") if cooling("coolingUntil") => Cooling,
+            Some("connected") if body["lastErrorCode"].as_str().is_some() => Error,
+            Some("connected") => Connected,
             _ => Unknown,
         },
         "gemini-oauth" | "kiro" => match body["connected"].as_bool() {
@@ -474,6 +488,7 @@ fn status_state(id: &str, body: &Value) -> ConnectionState {
             Some("expired") => Expired,
             Some("connected") if body["expired"] == true => Expired,
             Some("connected" | "error") if cooling("coolingUntil") => Cooling,
+            Some("connected") if body["lastError"].is_string() => Error,
             Some("connected") => Connected,
             Some("error") => Error,
             _ => Unknown,
@@ -633,7 +648,7 @@ impl PluginsService {
             if let Ok((index, (state, catalog))) = result {
                 let plugin = &mut inventory.plugins[index];
                 plugin.connection_state = Some(state);
-                plugin.models_partial = catalog.partial && catalog.models.is_some();
+                plugin.models_partial = catalog.partial;
                 plugin.models = catalog.models;
             }
         }
@@ -1115,6 +1130,13 @@ mod tests {
 
     #[tokio::test]
     async fn inventory_does_not_offer_stale_models_after_disconnect_or_failed_status() {
+        for (payload, expected) in [
+            (json!({"status":"expired","models":["stale"]}), ConnectionState::Expired),
+            (json!({"status":"error","coolingUntil":u64::MAX,"models":["stale"]}), ConnectionState::Cooling),
+            (json!({"status":"error","lastErrorCode":"codex_usage_limit","models":["stale"]}), ConnectionState::Error),
+        ] {
+            assert_eq!(status_state("codex", &payload), expected);
+        }
         for (status, state) in [
             ("not_connected", "disconnected"),
             ("error", "error"),
@@ -1154,6 +1176,9 @@ mod tests {
 
     #[tokio::test]
     async fn agy_status_requires_both_settings_and_transport_and_skips_unloaded_manifests() {
+        assert_eq!(status_state("gemini-agy-acp", &json!({"enabled":true,"loaded":false})), ConnectionState::Unknown);
+        assert_eq!(status_state("gemini-agy-acp", &json!({"enabled":true,"loaded":false,"installError":{"code":"install_failed"}})), ConnectionState::Error);
+        assert_eq!(status_state("gemini-agy-acp", &json!({"enabled":true,"loaded":false,"binaryFound":true})), ConnectionState::AwaitingFirstRequest);
         let id = "gemini-agy-acp";
         for (enabled, loaded, state, catalog) in [
             (Some(false), Some(true), "disabled", false),
@@ -1163,8 +1188,9 @@ mod tests {
             (None, Some(true), "unknown", false),
         ] {
             let row = inventory_row(id, "/api/gemini-agy-acp/status", response(json!({
-                "enabled":enabled, "loaded":loaded, "accountEmail":"private", "binary":"private",
-                "apiKeyFingerprint":"private", "lastError":{"message":"private"},
+                "enabled":enabled, "loaded":loaded, "binaryFound": loaded == Some(true),
+                "accountEmail":"private", "binary":"/private/bin/agy",
+                "apiKeyFingerprint":"private", "lastError":null,
                 "models":[{"id":"gemini-pro", "name":"private"},{"id":"private-hidden"}], "hiddenModels":["private-hidden"]
             }))).await;
             assert_eq!(row["connectionState"], state);
