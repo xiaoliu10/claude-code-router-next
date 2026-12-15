@@ -1155,21 +1155,13 @@ export class OpenAIResponsesTransformer implements Transformer {
     } catch {
       // Not JSON (mislabeled SSE or a plain-text error): hand the untouched
       // body back so formatResponse can still classify and stream it.
-      return new Response(text, {
-        status: response.status,
-        statusText: response.statusText,
-        headers: response.headers,
-      });
+      return this.passthrough(text, response);
     }
     if (json === null || typeof json !== "object" || Array.isArray(json)) {
       // A degenerate body (null, array, scalar) has no shape to wrap. Returning
       // it untouched avoids both a fabricated empty success and the TypeError
       // an unguarded wrap used to throw out of this method.
-      return new Response(text, {
-        status: response.status,
-        statusText: response.statusText,
-        headers: response.headers,
-      });
+      return this.passthrough(text, response);
     }
     const format = json.type === "message"
       ? (context?.provider?.cacheMode === "inclusive" ? "anthropic-inclusive" : "anthropic")
@@ -1194,27 +1186,52 @@ export class OpenAIResponsesTransformer implements Transformer {
         }
       );
     }
-    if (json.type === "error") {
-      // An upstream Anthropic error must stay an error. Wrapping it into a
-      // successful Responses envelope hides the failure behind an empty 200.
-      return new Response(text, {
-        status: response.status,
-        statusText: response.statusText,
-        headers: response.headers,
-      });
-    }
-    if (json.object === "response" && Array.isArray(json.output)) {
-      // Already the client's own protocol. Re-wrapping it through the chat
-      // shape read choices[0] and destroyed the upstream output array.
-      return new Response(text, {
-        status: response.status,
-        statusText: response.statusText,
-        headers: response.headers,
-      });
+    // Anything that is already the client's own protocol, or that reports a
+    // failure, must reach the client unchanged: wrapping it into a successful
+    // Responses envelope hides the failure behind an empty 200.
+    if (json.type === "error" || json.object === "response" || this.isErrorEnvelope(json)) {
+      return this.passthrough(text, response);
     }
     return new Response(JSON.stringify(this.wrapChatInResponses(json)), {
       headers: { "Content-Type": "application/json" },
     });
+  }
+
+  /**
+   * Hand an upstream body back untouched, preserving status, statusText and
+   * headers. A null-body status (204/205/304) rejects a body in the Response
+   * constructor, so fall back to the original response: nothing may throw out
+   * of transformResponseIn, where the caller has no try/catch and a throw costs
+   * a spurious upstream retry plus fallback.
+   */
+  private passthrough(text: string, response: Response): Response {
+    try {
+      return new Response(text, {
+        status: response.status,
+        statusText: response.statusText,
+        headers: response.headers,
+      });
+    } catch {
+      return response;
+    }
+  }
+
+  /**
+   * A body whose only meaningful content is a failure: a non-null object/string
+   * `error` with no non-empty success shape to convert. Such a body must stay an
+   * error instead of being wrapped into an empty successful Responses envelope.
+   *
+   * An EMPTY success array does not count as a success shape: upstreams that
+   * report a failure alongside `choices: []` / `output: []` / `content: []` are
+   * still failures, and wrapping them would hide the error behind an empty 200.
+   */
+  private isErrorEnvelope(json: any): boolean {
+    if (json.error == null) return false;
+    if (typeof json.error !== "object" && typeof json.error !== "string") return false;
+    const hasContent = Array.isArray(json.content) && json.content.length > 0;
+    const hasChoices = Array.isArray(json.choices) && json.choices.length > 0;
+    const hasOutput = Array.isArray(json.output) && json.output.length > 0;
+    return !hasContent && !hasChoices && !hasOutput;
   }
 
   /**
@@ -1831,7 +1848,9 @@ export class OpenAIResponsesTransformer implements Transformer {
   }
 
   private wrapChatInResponses(chatJson: any): any {
-    const choice = chatJson?.choices?.[0];
+    // Callers pass a non-null JSON object (the degenerate-body branch returns
+    // earlier), so no optional chaining on chatJson itself.
+    const choice = chatJson.choices?.[0];
     const output: any[] = [];
 
     // Text message output
@@ -1855,9 +1874,9 @@ export class OpenAIResponsesTransformer implements Transformer {
     }
 
     return {
-      id: chatJson?.id || `resp_${Date.now()}`,
+      id: chatJson.id || `resp_${Date.now()}`,
       object: "response",
-      model: chatJson?.model,
+      model: chatJson.model,
       output,
       usage: chatJson.usage ? {
         ...this.buildResponsesUsage(chatJson.usage),

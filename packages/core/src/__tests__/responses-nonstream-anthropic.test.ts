@@ -114,15 +114,24 @@ describe("non-stream Anthropic body → Responses API shape", () => {
   });
 
   it("treats null or absent content as an empty answer instead of a chat wrap", async () => {
-    for (const content of [null, undefined]) {
+    for (const [content, status] of [[null, 200], [undefined, 429]] as const) {
       const body = anthropicMessage([] as any);
       if (content === null) body.content = null as any;
       else delete (body as any).content;
-      const { out, text } = await convert(body, { status: 200 });
+      const { out, text } = await convert(body, { status });
       const payload = JSON.parse(text);
       expect(payload.object).toBe("response");
       expect(payload.output).toEqual([]);
-      expect(out.status).toBe(200);
+      expect(out.status).toBe(status);
+    }
+  });
+
+  it("routes non-array, non-string content to the Anthropic path", async () => {
+    for (const content of [{}, 42, true]) {
+      const { text } = await convert(anthropicMessage(content as any));
+      const payload = JSON.parse(text);
+      expect(payload.object).toBe("response");
+      expect(payload.output).toEqual([]);
     }
   });
 
@@ -175,15 +184,105 @@ describe("non-stream Anthropic body → Responses API shape", () => {
       ],
       usage: { input_tokens: 5, output_tokens: 7 },
     };
-    const { out, text } = await convert(native);
+    const { out, text } = await convert(native, { headers: { "Content-Type": "application/json", "x-request-id": "req-native" } });
     expect(out.status).toBe(200);
+    expect(out.headers.get("x-request-id")).toBe("req-native");
     expect(JSON.parse(text)).toEqual(native);
+  });
+
+  it("passes a failed native Responses envelope through with its status", async () => {
+    const failed = { id: "resp_x", object: "response", status: "failed", model: "gpt-x", error: { message: "boom" } };
+    const { out, text } = await convert(failed, { status: 500 });
+    expect(out.status).toBe(500);
+    expect(JSON.parse(text)).toEqual(failed);
+  });
+
+  it("passes a generic error envelope through with its status", async () => {
+    const errorBody = { error: { type: "invalid_request_error", message: "bad model" } };
+    const { out, text } = await convert(errorBody, { status: 400 });
+    expect(out.status).toBe(400);
+    expect(JSON.parse(text)).toEqual(errorBody);
+  });
+
+  it("keeps an error envelope an error even beside an empty success array", async () => {
+    for (const body of [
+      { error: { message: "boom" }, choices: [] },
+      { error: { message: "boom" }, output: [] },
+      { error: { message: "boom" }, content: [] },
+    ]) {
+      const { out, text } = await convert(body, { status: 400 });
+      expect(out.status).toBe(400);
+      expect(JSON.parse(text)).toEqual(body);
+    }
+  });
+
+  it("still converts a body that carries real content next to an error field", async () => {
+    // A success shape wins: the error field must not turn a usable answer into
+    // a passthrough the client cannot read.
+    const chat = {
+      choices: [{ message: { role: "assistant", content: "hi" }, finish_reason: "stop" }],
+      error: { message: "stale warning" },
+    };
+    const { text } = await convert(chat);
+    const payload = JSON.parse(text);
+    expect(payload.output[0].content).toEqual([{ type: "output_text", text: "hi" }]);
+
+    // The non-chat success shapes only need to stay OUT of the error passthrough:
+    // wrapChatInResponses reads `choices`, so their content is not reconstructed,
+    // but the error field must not make them pass through as failures either.
+    for (const body of [
+      { content: [{ type: "text", text: "hi" }], error: { message: "stale warning" } },
+      { output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "hi" }] }], error: { message: "stale warning" } },
+    ]) {
+      const { out, text: converted } = await convert(body, { status: 400 });
+      expect(out.status).toBe(200);
+      expect(JSON.parse(converted).object).toBe("response");
+    }
+  });
+
+  it("treats a null or non-object error field as no error", async () => {
+    // No success array either: these must still fall through to the chat wrap
+    // rather than being passed through as if they reported a failure.
+    for (const error of [null, 42, false]) {
+      const { out, text } = await convert({ error });
+      expect(out.status).toBe(200);
+      const payload = JSON.parse(text);
+      expect(payload.object).toBe("response");
+      expect(payload.output).toEqual([{ type: "message", role: "assistant", content: [] }]);
+    }
+  });
+
+  it("passes a type:error body through even without an error field", async () => {
+    const { out, text } = await convert({ type: "error" }, { status: 400 });
+    expect(out.status).toBe(400);
+    expect(JSON.parse(text)).toEqual({ type: "error" });
+  });
+
+  it("passes a native Responses envelope without an output array through", async () => {
+    const incomplete = { id: "resp_q", object: "response", status: "incomplete", model: "gpt-x", output: null, incomplete_details: { reason: "max_output_tokens" } };
+    const { out, text } = await convert(incomplete);
+    expect(out.status).toBe(200);
+    expect(JSON.parse(text)).toEqual(incomplete);
+  });
+
+  it("returns a null-body status response untouched instead of throwing", async () => {
+    for (const status of [204, 205, 304]) {
+      const upstream = new Response(null, { status });
+      const out = await new OpenAIResponsesTransformer().transformResponseIn(upstream, ctx());
+      // A null-body status rejects a body in the Response constructor, so the
+      // original response must come back and nothing may throw out of the
+      // transformer (the caller has no try/catch).
+      expect(out).toBe(upstream);
+      expect(out.status).toBe(status);
+      expect(await out.text()).toBe("");
+    }
   });
 
   it("returns a degenerate JSON body untouched instead of throwing", async () => {
     for (const body of ["null", "[]", "42", "\"text\""]) {
-      const { out, text } = await convert(body, { status: 418 });
+      const { out, text } = await convert(body, { status: 418, headers: { "Content-Type": "application/json", "x-request-id": "req-degenerate" } });
       expect(out.status).toBe(418);
+      expect(out.headers.get("x-request-id")).toBe("req-degenerate");
       expect(text).toBe(body);
     }
   });
