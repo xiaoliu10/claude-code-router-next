@@ -695,6 +695,19 @@ publish_docker() {
 # Pre-publish gate: docs and versions must be release-ready before anything ships
 validate_release_docs
 
+# Desktop shipping policy gate: shared-runtime behaviour changes must ship the
+# desktop bundle; an unchanged desktop bundle must carry the previous signed
+# update manifest forward. See scripts/release-scope.mjs for the classification
+# rules and DESKTOP_SCOPE_ACK for the documented escape hatch.
+PREV_TAG="$(git -C "$ROOT_DIR" describe --tags --abbrev=0 2>/dev/null || true)"
+if [ -n "$PREV_TAG" ]; then
+  echo ""
+  echo "校验 Desktop 发布范围（对比 $PREV_TAG..HEAD）..."
+  node "$ROOT_DIR/scripts/release-scope.mjs" scope --root "$ROOT_DIR" --prev "$PREV_TAG" ${DESKTOP_SCOPE_ACK:+--ack}
+else
+  echo "未找到历史 tag，跳过 Desktop 发布范围校验。"
+fi
+
 # Run release steps
 if [ "$PUBLISH_TYPE" = "npm" ] || [ "$PUBLISH_TYPE" = "all" ]; then
   validate_workspace_publish_plan
