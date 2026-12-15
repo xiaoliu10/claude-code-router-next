@@ -344,6 +344,32 @@ describe("inclusive input SQL aggregation", () => {
     expect(withUnknown.byModel.m1.historicalInputTokens).toBe(180);
   });
 
+  it("preserves dangerous original-model keys as own summary buckets", () => {
+    const provider = "route-proto-keys";
+    for (const [i, originalModel] of ["__proto__", "constructor", "toString", "ccr-sonnet-4"].entries()) {
+      append(makeRecord({ id: `proto-${i}`, provider, originalModel }));
+    }
+    const summary = query({ provider }).summary;
+    expect(Object.keys(summary.byOriginalModel).sort()).toEqual([
+      "__proto__", "ccr-sonnet-4", "constructor", "toString",
+    ]);
+    for (const key of ["__proto__", "constructor", "toString", "ccr-sonnet-4"]) {
+      expect(summary.byOriginalModel[key].count).toBe(1);
+    }
+    expect(JSON.parse(JSON.stringify(summary)).byOriginalModel["__proto__"].count).toBe(1);
+  });
+
+  it("caps only route-selector buckets while keeping filtered totals exact", () => {
+    const provider = "route-bucket-cap";
+    for (let i = 0; i < 510; i++) {
+      append(makeRecord({ id: `route-cap-${i}`, provider, originalModel: `route-${i}` }));
+    }
+    const result = query({ provider }).summary;
+    expect(Object.keys(result.byOriginalModel)).toHaveLength(500);
+    expect(result.totalRequests).toBe(510);
+    expect(result.byProvider[provider].count).toBe(510);
+  });
+
   it("preserves a recorded zero without nulling aggregates", () => {
     const provider = "effective-zero";
     append(makeRecord({ id: "zero-effective", provider, inputTokens: 14, effectiveInputTokens: 0 }));

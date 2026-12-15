@@ -606,7 +606,10 @@ function readSummaryBuckets(
     `)
     .all(...where.params) as SummaryBucketRow[];
 
-  const map: Record<string, SummaryBucket> = {};
+  // Keys such as "__proto__" and "constructor" can come from the raw
+  // client-requested original_model. A null-prototype map keeps every DB key
+  // as an ordinary own property and remains JSON-serializable.
+  const map: Record<string, SummaryBucket> = Object.create(null);
   for (const row of rows) {
     if (row.key == null) continue;
     map[String(row.key)] = {
@@ -687,7 +690,11 @@ function computeSummarySQL(db: SqliteDatabase, filters: UsageQueryFilters): Usag
     totalCacheCreationInputTokens: totals.totalCacheCreationInputTokens,
     avgTtft: totals.avgTtft != null ? Math.round(totals.avgTtft) : null,
     avgTokensPerSecond: totals.avgTokensPerSecond != null ? Math.round(totals.avgTokensPerSecond) : null,
-    byOriginalModel: readSummaryBuckets(db, where, "original_model"),
+    byOriginalModel: Object.fromEntries(
+      Object.entries(readSummaryBuckets(db, where, "original_model"))
+        .sort(([a], [b]) => a.localeCompare(b))
+        .slice(0, MAX_ORIGINAL_MODEL_BUCKETS)
+    ),
     byModel: readSummaryBuckets(db, where, "model"),
     byProvider: readSummaryBuckets(db, where, "provider"),
     byScenario: readSummaryBuckets(db, where, "scenario_type"),
@@ -725,6 +732,10 @@ const MAX_PAGE_SIZE = 200;
 // Bound the route prefix filter so a hostile query cannot force SQLite to
 // build an enormous comparison key on every scanned row.
 const MAX_ROUTE_FILTER_LENGTH = 256;
+// Route selectors are an interactive aid; cap pathological DB cardinality so
+// arbitrary client-supplied original_model strings cannot flood the summary
+// payload or render an unusable dropdown. The SQL itself and totals remain exact.
+const MAX_ORIGINAL_MODEL_BUCKETS = 500;
 
 // Shared paging core for query() and queryPage(). Counting and row fetching
 // stay sub-millisecond; the full-window summary aggregation is what costs
