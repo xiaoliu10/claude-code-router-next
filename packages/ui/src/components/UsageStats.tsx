@@ -80,6 +80,7 @@ export interface UsageSummary {
   totalCacheCreationInputTokens: number;
   avgTtft: number | null;
   avgTokensPerSecond: number | null;
+  byOriginalModel?: Record<string, ModelDayData>;
   byModel: Record<string, ModelDayData>;
   byProvider: Record<string, ModelDayData>;
   byScenario: Record<string, ModelDayData>;
@@ -167,6 +168,10 @@ export function UsageSummaryCards({ summary }: { summary: UsageSummary }) {
   // is not (its denominator is the effective input, which is exactly
   // what is null in those windows).
   const displayedRate = partial ? partial.hitRate : tokens.hitRate;
+  const inputDisplay = partial ? partial.cacheMissInput : (tokens.cacheMissInput ?? summary.totalInputTokens);
+  const outputDisplay = partial ? partial.output : summary.totalOutputTokens;
+  const cacheReadDisplay = partial ? partial.cacheRead : (summary.totalCacheReadInputTokens || 0);
+  const cacheWriteDisplay = partial ? partial.cacheWrite : (summary.totalCacheCreationInputTokens || 0);
   const coverage = partial && (partial.requests !== null
     ? t("usage.covered_requests", { count: partial.requests, total: summary.successCount })
     : t("usage.covered_dates", { dates: partial.days.join(", ") }));
@@ -183,25 +188,25 @@ export function UsageSummaryCards({ summary }: { summary: UsageSummary }) {
         </div>
         <div className="text-xs text-gray-500">{t("usage.success_rate")}</div>
       </div>
-      <div className="rounded-lg border bg-green-50 p-2 text-center">
-        <div className="text-lg font-bold text-green-600">{formatTokens(tokens.cacheMissInput ?? summary.totalInputTokens)}</div>
-        <div className="text-xs text-gray-500">{t(tokens.cacheMissInput === null ? "usage.reported_input" : "usage.total_input_tokens")}</div>
+      <div className="rounded-lg border bg-green-50 p-2 text-center" title={partial ? coverage || undefined : undefined}>
+        <div className="text-lg font-bold text-green-600">{formatTokens(inputDisplay ?? 0)}{partial ? " *" : ""}</div>
+        <div className="text-xs text-gray-500">{t(partial ? "usage.total_input_tokens_partial" : tokens.cacheMissInput === null ? "usage.reported_input" : "usage.total_input_tokens")}</div>
       </div>
-      <div className="rounded-lg border bg-yellow-50 p-2 text-center">
-        <div className="text-lg font-bold text-yellow-600">{formatTokens(summary.totalOutputTokens)}</div>
-        <div className="text-xs text-gray-500">{t("usage.total_output_tokens")}</div>
+      <div className="rounded-lg border bg-yellow-50 p-2 text-center" title={partial ? coverage || undefined : undefined}>
+        <div className="text-lg font-bold text-yellow-600">{formatTokens(outputDisplay ?? 0)}{partial ? " *" : ""}</div>
+        <div className="text-xs text-gray-500">{t(partial ? "usage.total_output_tokens_partial" : "usage.total_output_tokens")}</div>
       </div>
       <div className="rounded-lg border bg-indigo-50 p-2 text-center" title={totalIsPartial ? coverage || undefined : undefined}>
         <div className="text-lg font-bold text-indigo-600">{formatTokens(displayedTotal)}{totalIsPartial ? " *" : ""}</div>
         <div className="text-xs text-gray-500">{t(totalIsPartial ? "usage.total_tokens_partial" : "usage.total_tokens")}</div>
       </div>
-      <div className="rounded-lg border bg-emerald-50 p-2 text-center">
-        <div className="text-lg font-bold text-emerald-600">{formatTokens(summary.totalCacheReadInputTokens || 0)}</div>
-        <div className="text-xs text-gray-500">{t("usage.cache_read")}</div>
+      <div className="rounded-lg border bg-emerald-50 p-2 text-center" title={partial ? coverage || undefined : undefined}>
+        <div className="text-lg font-bold text-emerald-600">{formatTokens(cacheReadDisplay ?? 0)}{partial ? " *" : ""}</div>
+        <div className="text-xs text-gray-500">{t(partial ? "usage.cache_read_partial" : "usage.cache_read")}</div>
       </div>
-      <div className="rounded-lg border bg-teal-50 p-2 text-center">
-        <div className="text-lg font-bold text-teal-600">{formatTokens(summary.totalCacheCreationInputTokens || 0)}</div>
-        <div className="text-xs text-gray-500">{t("usage.cache_creation")}</div>
+      <div className="rounded-lg border bg-teal-50 p-2 text-center" title={partial ? coverage || undefined : undefined}>
+        <div className="text-lg font-bold text-teal-600">{cacheWriteDisplay === null ? "—" : formatTokens(cacheWriteDisplay)}{partial && cacheWriteDisplay !== null ? " *" : ""}</div>
+        <div className="text-xs text-gray-500">{t(partial ? "usage.cache_creation_partial" : "usage.cache_creation")}</div>
       </div>
       <div className="rounded-lg border bg-cyan-50 p-2 text-center" title={coverage || undefined}>
         <div className="text-lg font-bold text-cyan-600">
@@ -217,6 +222,11 @@ export function UsageSummaryCards({ summary }: { summary: UsageSummary }) {
         <div className="text-lg font-bold text-pink-600">{formatSpeed(summary.avgTokensPerSecond)}</div>
         <div className="text-xs text-gray-500">{t("usage.avg_speed")}</div>
       </div>
+      {partial && (
+        <p className="col-span-full text-xs text-gray-500">
+          {t("usage.partial_full_note", { count: partial.requests ?? partial.days.length, total: summary.successCount, cacheRead: formatTokens(summary.totalCacheReadInputTokens || 0) })}
+        </p>
+      )}
       <p className="col-span-full text-xs text-gray-500">{t("usage.token_accounting")}</p>
     </div>
   );
@@ -241,12 +251,13 @@ export function UsageStats() {
   const [selection, setSelection] = useState<UsageRange>(DEFAULT_RANGE_HOURS);
   const { startDate, endDate } = usageDateRange(selection);
   const [filterModel, setFilterModel] = useState("");
+  const [filterRoute, setFilterRoute] = useState("");
   const [filterProvider, setFilterProvider] = useState("");
   const [filterScenario, setFilterScenario] = useState("");
   const [filterClient, setFilterClient] = useState("");
   const [filterStatus, setFilterStatus] = useState<"success" | "error" | "">("");
 
-  const queryKey = JSON.stringify([page, selection, filterModel, filterProvider, filterScenario, filterClient, filterStatus]);
+  const queryKey = JSON.stringify([page, selection, filterModel, filterRoute, filterProvider, filterScenario, filterClient, filterStatus]);
   const currentPage = resultPage?.key === queryKey ? resultPage : null;
   const summary = currentPage?.summary;
   const records = currentPage?.records ?? [];
@@ -268,6 +279,7 @@ export function UsageStats() {
       if (range.start) params.startDate = range.start;
       if (range.end) params.endDate = range.end;
       if (filterModel) params.model = filterModel;
+      if (filterRoute) params.route = filterRoute;
       if (filterProvider) params.provider = filterProvider;
       if (filterScenario) params.scenario = filterScenario;
       if (filterClient) params.clientType = filterClient;
@@ -283,7 +295,7 @@ export function UsageStats() {
     } finally {
       if (generation === generationRef.current) setLoading(false);
     }
-  }, [queryKey, page, selection, filterModel, filterProvider, filterScenario, filterClient, filterStatus]);
+  }, [queryKey, page, selection, filterModel, filterRoute, filterProvider, filterScenario, filterClient, filterStatus]);
 
   // Serial, queue-style auto refresh:
   // - at most one /api/usage request in flight at a time;
@@ -362,6 +374,7 @@ export function UsageStats() {
 
   // Extract unique values from summary for filter dropdowns
   const models = summary ? Object.keys(summary.byModel) : [];
+  const routes = summary ? Object.keys(summary.byOriginalModel || {}) : [];
   const providers = summary ? Object.keys(summary.byProvider) : [];
   const scenarios = summary ? Object.keys(summary.byScenario) : [];
   const clients = summary?.byClient ? Object.keys(summary.byClient) : [];
@@ -466,6 +479,15 @@ export function UsageStats() {
             <SelectContent>
               <SelectItem value="__all__">{t("usage.model")}: {t("usage.all")}</SelectItem>
               {models.filter(Boolean).map((m) => <SelectItem key={m} value={m}>{m}</SelectItem>)}
+            </SelectContent>
+          </Select>
+          <Select value={filterRoute || "__all__"} onValueChange={(v) => { setFilterRoute(v === "__all__" ? "" : v); setPage(1); }}>
+            <SelectTrigger className="h-8 text-xs w-[130px] bg-white shadow-sm">
+              <SelectValue placeholder={t("usage.route")} />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="__all__">{t("usage.route")}: {t("usage.all")}</SelectItem>
+              {routes.filter(Boolean).map((r) => <SelectItem key={r} value={r}>{r}</SelectItem>)}
             </SelectContent>
           </Select>
           <Select value={filterScenario || "__all__"} onValueChange={(v) => { setFilterScenario(v === "__all__" ? "" : v); setPage(1); }}>

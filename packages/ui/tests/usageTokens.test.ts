@@ -42,14 +42,21 @@ test("mixed summaries use only matched request or date counters", () => {
   const s = { successCount: 4, byDay: {
     "day-a": { ...row, effectiveInputTokens: 80 }, "day-b": { ...row, inputTokens: 1000, effectiveInputTokens: null }
   } };
-  assert.deepEqual(partialSummary(s), { total: 90, hitRate: 0.5, estimated: false, requests: null, days: ["day-a"] });
+  // Every branch now exposes the same-scope per-metric numbers the summary
+  // cards render; cache writes ride along when the source carries them.
+  assert.deepEqual(partialSummary(s), { total: 90, hitRate: 0.5, cacheMissInput: 40, output: 10, cacheRead: 40, cacheWrite: 60, estimated: false, requests: null, days: ["day-a"] });
   assert.deepEqual(partialSummary({ ...s, coveredRequests: 2, coveredInputTokens: 100, coveredOutputTokens: 22,
-    coveredCacheReadTokens: 75, coveredEstimatedCount: 0, estimatedCount: 1 }),
-    { total: 122, hitRate: 0.75, estimated: false, requests: 2, days: [] });
+    coveredCacheReadTokens: 75, coveredCacheCreationTokens: 9, coveredEstimatedCount: 0, estimatedCount: 1 }),
+    { total: 122, hitRate: 0.75, cacheMissInput: 25, output: 22, cacheRead: 75, cacheWrite: 9, estimated: false, requests: 2, days: [] });
+  // Legacy gateways without covered cache writes: subset stays usable, the
+  // write metric is reported as unknown instead of mixing scopes.
+  assert.deepEqual(partialSummary({ ...s, coveredRequests: 2, coveredInputTokens: 100, coveredOutputTokens: 22,
+    coveredCacheReadTokens: 75, coveredEstimatedCount: 0 }),
+    { total: 122, hitRate: 0.75, cacheMissInput: 25, output: 22, cacheRead: 75, cacheWrite: null, estimated: false, requests: 2, days: [] });
   assert.equal(partialSummary({ ...s, byDay: { b: s.byDay["day-b"] } }), null);
   assert.deepEqual(partialSummary({ ...s, estimatedCount: 1, byDay: { b: s.byDay["day-b"],
     a: { inputTokens: 0, effectiveInputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0 } } }),
-    { total: 0, hitRate: null, estimated: false, requests: null, days: ["a"] });
+    { total: 0, hitRate: null, cacheMissInput: 0, output: 0, cacheRead: 0, cacheWrite: null, estimated: false, requests: null, days: ["a"] });
 });
 
 test("displayedSummaryTotal reports the value together with its source", () => {

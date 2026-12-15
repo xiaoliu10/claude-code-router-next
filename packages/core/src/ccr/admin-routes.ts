@@ -69,7 +69,7 @@ import {
 } from "@wengine-ai/claude-code-router-shared";
 import fastifyMultipart from "@fastify/multipart";
 import AdmZip from "adm-zip";
-import { query as queryUsage, querySummary as queryUsageSummary, clear as clearUsage } from "./usage-store";
+import { query as queryUsage, queryPage as queryUsagePage, querySummary as queryUsageSummary, clear as clearUsage } from "./usage-store";
 import { listAnthropicCompatibleModels } from "./models";
 
 // A tuple calls `new` on the registry value. Probe its constructor capability
@@ -889,9 +889,10 @@ export async function registerAdminRoutes(server: any, config: any): Promise<any
   _app.get("/api/usage", async (req: any, reply: any) => {
     try {
       const q = req.query as any;
-      const result = queryUsage({
+      const filters = {
         startTime: q.startDate,
         endTime: q.endDate,
+        route: q.route,
         model: q.model,
         provider: q.provider,
         scenario: q.scenario,
@@ -900,7 +901,12 @@ export async function registerAdminRoutes(server: any, config: any): Promise<any
         status: q.status,
         page: q.page ? parseInt(q.page, 10) : undefined,
         pageSize: q.pageSize ? parseInt(q.pageSize, 10) : undefined,
-      });
+      };
+      // `summary=0` is a Desktop-only opt-out: record paging does not need the
+      // full-window aggregate, which is the expensive half of this endpoint.
+      const result = q.summary === "0" || q.summary === "false"
+        ? queryUsagePage(filters)
+        : queryUsage(filters);
       return result;
     } catch (error) {
       console.error("Failed to query usage:", error);

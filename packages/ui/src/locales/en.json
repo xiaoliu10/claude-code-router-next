@@ -598,7 +598,12 @@
     "client_opencode": "opencode",
     "client_api": "API",
     "client_unknown": "Other",
-    "total_tokens_partial": "Total Tokens (partial)"
+    "total_tokens_partial": "Total Tokens (partial)",
+    "total_input_tokens_partial": "Input (miss) (partial)",
+    "total_output_tokens_partial": "Output (partial)",
+    "cache_read_partial": "Cache Hit (partial)",
+    "cache_creation_partial": "Cache Create (partial)",
+    "partial_full_note": "Numbers marked * cover {{count}}/{{total}} confirmable successful requests; cache reads across all successes are {{cacheRead}}."
   },
   "geminiOauth": {
     "title": "Gemini (Antigravity) subscription",

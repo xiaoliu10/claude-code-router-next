@@ -26,6 +26,7 @@ interface SummaryCoverage {
   coveredInputTokens?: number;
   coveredOutputTokens?: number;
   coveredCacheReadTokens?: number;
+  coveredCacheCreationTokens?: number;
   coveredEstimatedCount?: number;
   estimatedCount?: number;
   byDay: Record<string, UsageTokenCounts>;
@@ -91,15 +92,25 @@ export function isSummaryTotalPartial(total: SummaryTotal): boolean {
 export function partialSummary(s: SummaryCoverage) {
   const { coveredRequests: n, coveredInputTokens: input, coveredOutputTokens: output, coveredCacheReadTokens: read } = s;
   if (isCount(n) && n > 0 && n < s.successCount && isCount(input) && isCount(output) && isCount(read) && read <= input) {
+    // The whole covered-subset card must share one accounting scope: input,
+    // output and cache read are required; cache write may be absent on older
+    // gateways, in which case it is reported as unknown rather than falling
+    // back to the full-window number.
+    const write = s.coveredCacheCreationTokens;
     return { total: input + output, hitRate: input > 0 ? read / input : null,
+      cacheMissInput: input - read, output, cacheRead: read,
+      cacheWrite: isCount(write) ? write : null,
       estimated: (s.coveredEstimatedCount ?? s.estimatedCount ?? 0) > 0, requests: n, days: [] as string[] };
   }
-  let inputs = 0, outputs = 0, reads = 0;
+  let inputs = 0, outputs = 0, reads = 0, writes = 0;
+  let writesKnown = true;
   const days: string[] = [];
   for (const [day, row] of Object.entries(s.byDay || {}).sort(([a], [b]) => a.localeCompare(b))) {
     const effective = row.effectiveInputTokens;
     const cached = row.cacheReadInputTokens;
     if (!isCount(effective) || !isCount(row.outputTokens) || !isCount(cached) || cached > effective) continue;
+    const written = row.cacheCreationInputTokens;
+    if (!isCount(written)) writesKnown = false; else writes += written;
     days.push(day);
     inputs += effective;
     outputs += row.outputTokens;
@@ -107,5 +118,7 @@ export function partialSummary(s: SummaryCoverage) {
   }
   if (!days.length) return null;
   return { total: inputs + outputs, hitRate: inputs > 0 ? reads / inputs : null,
+    cacheMissInput: inputs - reads, output: outputs, cacheRead: reads,
+    cacheWrite: writesKnown ? writes : null,
     estimated: false, requests: null, days };
 }
