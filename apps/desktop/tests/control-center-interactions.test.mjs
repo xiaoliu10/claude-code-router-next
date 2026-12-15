@@ -1063,6 +1063,69 @@ test('interaction: reload toast auto-hides after 5s and stale timers never hide 
   assert.equal(h.calls.filter(c => c.cmd === 'config_reload').length, 2);
 });
 
+test('CNY balance meter uses remaining yuan on full and single-card refresh', async () => {
+  let remaining = 48.04;
+  const resetAt = new Date(2099, 10, 1, 8).toISOString();
+  const h = harness({ quota_snapshot: () => ({ online: true, providers: [{ name: 'custom-name', status: 'ready',
+    windows: [{ label: '余额', isBalance: true, unit: 'CNY', limit: 100, remaining, resetAt }],
+  }] }) });
+  await flush();
+  const card = h.id('list').querySelector('.card');
+  function check(width, level) {
+    const meter = card.querySelector('progress');
+    const amount = card.querySelector('.window-pct');
+    assert.equal(meter.getAttribute('max'), '100');
+    assert.ok(Math.abs(Number(meter.value) - width) < 1e-8);
+    assert.equal(meter.dataset.level, level);
+    assert.equal(amount.dataset.level, level);
+    assert.equal(amount.textContent, `¥${remaining.toFixed(2)}`);
+    assert.equal(meter.getAttribute('aria-label'), '余额');
+    assert.equal(meter.getAttribute('aria-valuetext'), amount.textContent);
+    assert.match(card.querySelector('.window-meta').textContent, /重置 11月1日 08:00/);
+    assert.doesNotMatch(card.querySelector('.window').textContent, /已用|总额度|%/);
+  }
+  check(96.08, 'balance-warn');
+  for (const [value, width, level] of [
+    [-2, 0, 'balance-low'], [0, 0, 'balance-low'], [9.99, 19.98, 'balance-low'],
+    [10, 20, 'balance-warn'], [49.99, 99.98, 'balance-warn'],
+    [50, 100, 'balance-ok'], [73, 100, 'balance-ok'],
+  ]) {
+    remaining = value;
+    card.querySelector('.card-refresh').click(); await flush();
+    check(width, level);
+  }
+  remaining = null;
+  h.id('refresh-all').click(); await flush();
+  assert.equal(card.querySelector('progress'), null);
+  assert.match(card.textContent, /总额度 100 CNY/);
+  assert.doesNotMatch(card.textContent, /¥/);
+});
+
+test('legacy totals, foreign currency, key budgets and ordinary usage never opt into yuan meters by label', async () => {
+  const legacy = { label: '余额', unit: 'CNY', limit: 48.04 };
+  const windows = [
+    legacy,
+    { ...legacy, isBalance: true, remaining: '48.04' },
+    { ...legacy, isBalance: true, remaining: NaN },
+    { ...legacy, isBalance: true, remaining: 48.04, unit: 'USD' },
+    { ...legacy, isBalance: 'true', limit: 100, used: 96, remaining: 4 },
+    { label: 'Key 预算', unit: '元', limit: 100, used: 20, remaining: 80 },
+    { label: '余额', unit: '%', limit: 100, used: 91, remaining: 9 },
+  ];
+  const h = harness({ quota_snapshot: () => ({ online: true, providers: [{ name: 'DeepSeek', status: 'ready', windows }] }) });
+  await flush();
+  const rows = h.id('list').querySelectorAll('.window');
+  assert.equal(rows.length, windows.length);
+  for (const row of rows.slice(0, 3)) assert.equal(row.querySelector('progress'), null);
+  assert.match(rows[0].textContent, /总额度 48.04 CNY/);
+  assert.match(rows[3].textContent, /48.04 USD/);
+  assert.doesNotMatch(h.id('list').textContent, /¥/);
+  assert.deepEqual(rows.slice(3).map(row => row.querySelector('progress').dataset.level), ['normal', 'high', 'normal', 'high']);
+  assert.equal(rows[4].querySelector('progress').getAttribute('aria-label'), '余额 已用');
+  assert.equal(rows[5].querySelector('.window-pct').textContent, '20%');
+  assert.equal(rows[6].querySelector('.window-pct').textContent, '91%');
+});
+
 test('Step Plan card preserves exact Credit and replaces account data on each refresh', async () => {
   const observedAt = new Date(2026, 9, 1, 8).getTime();
   const day = 86400000;
