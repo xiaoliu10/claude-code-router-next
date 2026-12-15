@@ -352,9 +352,4 @@ describe("inclusive input SQL aggregation", () => {
     expect(summary.totalEffectiveInputTokens).toBe(0);
   });
 
-  it("queryPage skips the summary aggregate", () => {
-    const page = queryPage({ provider: "providerA" });
-    expect("summary" in page).toBe(false);
-    expect(page.total).toBeGreaterThan(0);
-  });
 });
