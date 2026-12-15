@@ -100,6 +100,18 @@ function listAvailableModels(config: any) {
   return listAnthropicCompatibleModels(config, (provider, model) => health.isAvailable(provider, model));
 }
 
+/**
+ * Live-config variant for request handlers. The register-time `config`
+ * object is a snapshot: after POST /api/config or /api/config/reload the
+ * runtime serves the new providers while /v1/models kept advertising the
+ * stale startup list (observed as "all models gone" after a bad save +
+ * restore via reload). configService is the same source the request path
+ * uses, so the list can never lag the router.
+ */
+function listAvailableModelsLive(server: any) {
+  return listAvailableModels(server.configService?.getAll?.() ?? server.config);
+}
+
 interface ProviderQuotaUsage {
   provider: string;
   stepPlan?: StepPlanQuota;
@@ -229,7 +241,7 @@ export async function registerAdminRoutes(server: any, config: any): Promise<any
   });
 
   _app.get("/v1/models", async () => {
-    const data = listAvailableModels(config);
+    const data = listAvailableModelsLive(server);
     return {
       object: "list",
       data,
@@ -241,7 +253,7 @@ export async function registerAdminRoutes(server: any, config: any): Promise<any
 
   _app.get("/v1/models/:modelId", async (req: any, reply: any) => {
     const modelId = decodeURIComponent(req.params.modelId);
-    const model = listAvailableModels(config).find((item) => item.id === modelId);
+    const model = listAvailableModelsLive(server).find((item) => item.id === modelId);
     if (!model) {
       reply.status(404);
       return {
