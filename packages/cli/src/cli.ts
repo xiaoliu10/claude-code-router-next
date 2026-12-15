@@ -105,10 +105,11 @@ async function getServiceProbePort(): Promise<number> {
   }
   const config = await readConfigFileSafe();
   const configuredPort = config.PORT == null ? 3456 : Number(config.PORT);
-  if (!Number.isInteger(configuredPort) || configuredPort < 1 || configuredPort > 65535) {
+  const effectivePort = process.env.PORT ? Number(process.env.PORT) : configuredPort;
+  if (!Number.isInteger(effectivePort) || effectivePort < 1 || effectivePort > 65535) {
     throw new Error("PORT must be an integer between 1 and 65535");
   }
-  return Number(process.env.PORT) || configuredPort;
+  return effectivePort;
 }
 
 async function isServiceHealthy(timeoutMs = 1500): Promise<boolean> {

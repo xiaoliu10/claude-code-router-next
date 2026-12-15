@@ -125,8 +125,23 @@ describe.skipIf(process.platform === "win32")("ccr ui preserves existing configu
     writeFileSync(f.configFile, malformed);
     const res = await runUi(f);
     expect(res.status).toBe(1);
+    expect(res.stderr).toContain("Cannot safely probe CCR service");
     expect(readFileSync(f.configFile, "utf8")).toBe(malformed);
     expect(existsSync(join(f.home, "config-history"))).toBe(false);
+  }, 25_000);
+
+  it("uses PORT env override after SERVICE_PORT precedence", async () => {
+    expect(existsSync(cliJs)).toBe(true);
+    const server = createServer((req, res) => {
+      if (req.url === "/health") { res.writeHead(200, { "content-type": "application/json" }); res.end('{"status":"ok"}'); return; }
+      res.writeHead(404); res.end();
+    });
+    const port = await listen(server);
+    closers.push(() => new Promise<void>(resolve => server.close(() => resolve())));
+    const f = createFixture(port + 1);
+    const res = await runUi(f, { PORT: String(port) });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain(`Opening UI at http://127.0.0.1:${port}/ui/`);
   }, 25_000);
 
   it("reports an unhealthy port and leaves the existing config byte-identical", async () => {
