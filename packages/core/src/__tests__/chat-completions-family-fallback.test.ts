@@ -140,6 +140,20 @@ describe("/v1/chat/completions family routing and fallback", () => {
     expect(response.json()).toMatchObject({ model, choices: [{ message: { content: `reply from ${model}` } }] });
   });
 
+  it("reports a clear missing-route message instead of Provider undefined", async () => {
+    const server = await buildServer({ routerOverrides: { default: "" } });
+    const response = await sendChat(server, "unknown-model");
+    expect(response.statusCode).toBe(404);
+    expect(response.json()).toMatchObject({ error: { message: "No upstream route configured for model 'unknown-model'", code: "provider_not_found" } });
+  });
+
+  it("preserves explicit missing-provider wording", async () => {
+    const server = await buildServer({ routerOverrides: { default: "" } });
+    const response = await sendChat(server, "missing-provider,model-x");
+    expect(response.statusCode).toBe(404);
+    expect(response.json()).toMatchObject({ error: { message: "Provider 'missing-provider' not found", code: "provider_not_found" } });
+  });
+
   it("returns 404 without dispatching an unresolved alias to the managed self provider", async () => {
     const attempts = mockUpstreams();
     const server = await buildServer({

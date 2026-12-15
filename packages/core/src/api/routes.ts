@@ -287,8 +287,13 @@ async function handleTransformerEndpoint(
     throw createApiError("The managed CCR preset cannot be a Chat upstream", 400, "invalid_route");
   }
   if (!provider) {
+    // providerName is undefined exactly when routing could not resolve ANY
+    // candidate (e.g. the config lost its providers); interpolating it produced
+    // the baffling "Provider 'undefined' not found".
     throw createApiError(
-      `Provider '${providerName}' not found`,
+      providerName
+        ? `Provider '${providerName}' not found`
+        : `No upstream route configured for model '${body?.model ?? "unknown"}'`,
       404,
       "provider_not_found"
     );
