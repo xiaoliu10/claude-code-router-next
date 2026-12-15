@@ -26,9 +26,14 @@
  *  5. input items: no `id`, system role → developer, item_reference dropped,
  *     call_id > 64 → sha256 hex, orphan function_call_output rewritten as an
  *     assistant text message;
- *  6. instructions: the Codex instructions replace the client's; the client's
- *     own instructions are prepended as a developer message (unless they ARE
- *     the Codex instructions);
+ *  6. instructions: no synced template → the client's field is left exactly as
+ *     it arrived. With a template there are two layouts, chosen per model by
+ *     codexInstructionsAfterInput(): legacy keeps the template in the
+ *     top-level field and prepends the client's prompt as a developer message;
+ *     leading (GPT-6.2+) puts the template in the FIRST developer message,
+ *     keeps the client's prompt verbatim as the next one and removes the
+ *     top-level field, because that backend reads the field after `input`
+ *     and bills it uncached on every request;
  *  7. prompt_cache_key: kept when the client supplied one, otherwise derived
  *     from the conversation prefix.
  *
@@ -72,6 +77,12 @@ export interface CodexFinalizeOptions {
    * Absent: the client's own instructions stay in place.
    */
   modelInstructions?: string;
+  /**
+   * The requested model slug, used only to decide the instructions layout.
+   * It must be the SAME value that looked up `modelInstructions` so the gate
+   * and the template can never disagree about which model is in flight.
+   */
+  model?: string;
   /**
    * Stable per-conversation identity (thread/session id). When the body has
    * no prompt_cache_key, this is the whole hash seed: with it present, the
@@ -261,16 +272,36 @@ function firstLine(text: string): string {
 }
 
 /**
- * Codex instructions replace the client's; the client's own instructions are
- * prepended as a developer message UNLESS they are the Codex instructions
- * themselves (the client already is Codex). magpie codexBody, verbatim order.
+ * On GPT-6.2 and newer 6.x models the API places top-level instructions
+ * after the cacheable prefix. Move reusable text to the initial developer
+ * block. Match exact, unpadded slugs as in the model lookup. Other major
+ * versions and unrecognised formats retain the legacy layout.
  */
-function finalizeInstructions(body: Record<string, any>, input: any[], modelInstructions: string | undefined): any[] {
+export function codexInstructionsAfterInput(model: string | undefined): boolean {
+  if (typeof model !== "string") return false;
+  // The minor is written without a leading zero (`6.02` is a malformed slug,
+  // not a second way to spell 6.2); `(?:0|[1-9]\d*)` enforces that while
+  // the numeric compare below decides the threshold.
+  const match = /^gpt-6\.(0|[1-9]\d*)(?:-[a-z0-9]+)*$/.exec(model);
+  if (!match) return false;
+  const minor = Number(match[1]);
+  return Number.isInteger(minor) && minor >= 2;
+}
+
+type InstructionsLayout = {
+  input: any[];
+  /** The Codex template that actually reached the request body, if any. */
+  appliedInstructions: string;
+};
+
+/**
+ * Legacy layout (every model outside codexInstructionsAfterInput): the Codex
+ * instructions REPLACE the client's top-level field and the client's own
+ * instructions are prepended as a developer message unless their first line
+ * says they already are the Codex instructions. magpie codexBody, verbatim.
+ */
+function finalizeInstructionsLegacy(body: Record<string, any>, input: any[], modelInstructions: string): InstructionsLayout {
   const own = typeof body.instructions === "string" ? body.instructions : "";
-  if (typeof modelInstructions !== "string" || modelInstructions.trim() === "") {
-    // No Codex instructions cached (offline / not synced): keep the client's.
-    return input;
-  }
   let nextInput = input;
   if (own.trim() !== "" && firstLine(own) !== firstLine(modelInstructions)) {
     nextInput = [{
@@ -280,7 +311,49 @@ function finalizeInstructions(body: Record<string, any>, input: any[], modelInst
     }, ...input];
   }
   body.instructions = modelInstructions;
-  return nextInput;
+  return { input: nextInput, appliedInstructions: modelInstructions };
+}
+
+/**
+ * Cache-eligible layout (codexInstructionsAfterInput): the template becomes
+ * the first developer message and the top-level field is removed. The
+ * client's own instructions are kept VERBATIM as the next developer message
+ * whenever they are non-blank and not the full template, compared on the
+ * whole text — a first-line match with a different body must survive, since
+ * dropping it would silently change what the model is told.
+ */
+function finalizeInstructionsLeading(body: Record<string, any>, input: any[], modelInstructions: string): InstructionsLayout {
+  const developer = (text: string) => ({
+    type: "message", role: "developer", content: [{ type: "input_text", text }],
+  });
+  const leading = [developer(modelInstructions)];
+  // normalizeResponsesBody moves a Responses caller's instructions to system.
+  // Messages clients instead reach this point with instructions. Only merge
+  // exact duplicates within this prefix, leaving conversation history alone.
+  const seen = new Set([modelInstructions]);
+  for (const text of [body.instructions, body.system]) {
+    if (typeof text === "string" && text.trim() && !seen.has(text)) {
+      leading.push(developer(text));
+      seen.add(text);
+    }
+  }
+  if (typeof body.system === "string") delete body.system;
+  delete body.instructions;
+  return { input: [...leading, ...input], appliedInstructions: modelInstructions };
+}
+
+/**
+ * No usable template (offline / not synced): keep the client's field exactly
+ * as it arrived — present, empty or absent — and inject nothing. The client's
+ * prompt is NOT a stable anchor for the cache key.
+ */
+function finalizeInstructions(body: Record<string, any>, input: any[], modelInstructions: string | undefined, model: string | undefined): InstructionsLayout {
+  if (typeof modelInstructions !== "string" || modelInstructions.trim() === "") {
+    return { input, appliedInstructions: "" };
+  }
+  return codexInstructionsAfterInput(model)
+    ? finalizeInstructionsLeading(body, input, modelInstructions)
+    : finalizeInstructionsLegacy(body, input, modelInstructions);
 }
 
 /**
@@ -309,20 +382,12 @@ export function codexFinalizeBody(body: any, options: CodexFinalizeOptions = {})
 
   finalizeReasoning(out);
 
-  let { input } = finalizeInput(out.input);
-  input = finalizeInstructions(out, input, options.modelInstructions);
+  // The applied template anchors both layouts. The top-level field can be
+  // absent after relocation or contain a volatile client prompt before sync.
+  const { input, appliedInstructions: stableInstructions } = finalizeInstructions(
+    out, finalizeInput(out.input).input, options.modelInstructions, options.model,
+  );
   out.input = input;
-  // Only the Codex instructions the model sync installed are a STABLE anchor:
-  // the shared ~3968-token official block every request starts with. When the
-  // sync has not run, out.instructions is still the client's own prompt — the
-  // very field that drifts per turn — so it must not be hashed into the key
-  // (research: opencodex/CLIProxyAPI both anchor on content, never on a
-  // preamble they cannot vouch for).
-  const stableInstructions = typeof options.modelInstructions === "string" &&
-    options.modelInstructions.trim() !== "" &&
-    out.instructions === options.modelInstructions
-    ? out.instructions
-    : "";
 
   if (typeof out.prompt_cache_key !== "string" || out.prompt_cache_key.trim() === "") {
     // With a real session id it is the whole seed. Without one, the seed stays

@@ -12,6 +12,7 @@ import {
   CODEX_MAX_CALL_ID,
   CODEX_MAX_ORPHAN_OUTPUT,
   codexFinalizeBody,
+  codexInstructionsAfterInput,
   codexSessionKey,
 } from "../src/finalize-body";
 
@@ -170,6 +171,194 @@ describe("codexFinalizeBody — instructions", () => {
     const out = codexFinalizeBody(base({ instructions: "client rules" }));
     expect(out.instructions).toBe("client rules");
     expect(out.input).toHaveLength(1);
+  });
+});
+
+describe("codexInstructionsAfterInput — layout gate", () => {
+  // Only an explicit gpt-6.<minor> with minor >= 2 takes the leading layout.
+  // Every doubt resolves to the legacy layout: moving the template for a model
+  // that still reads it first can only cost cache.
+  it.each([
+    "gpt-6.2", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra", "gpt-6.10-sol", "gpt-6.9",
+  ])("takes the leading layout for %s", (slug) => {
+    expect(codexInstructionsAfterInput(slug)).toBe(true);
+  });
+
+  it.each([
+    "gpt-6", "gpt-6-luna", "gpt-6.1-sol", "gpt-6.0-sol", "gpt-5.1-codex", "gpt-7", "gpt-7.1-sol",
+    // Surrounding whitespace is NOT tolerated: the synced template map is an
+    // exact lookup, so a padded slug could never resolve a template anyway.
+    " gpt-6.3-astra ", "gpt-6.02", "gpt-6.002-astra",
+    "o3", "codex/gpt-6.2-sol", "openai/gpt-6.3-astra", "gpt-6.x-sol", "gpt-6.2-Sol",
+    "GPT-6.2-sol", "gpt-06.2-sol", "gpt-6.2.1-sol", "gpt-6.2-", "", "   ",
+  ])("keeps the legacy layout for %j", (slug) => {
+    expect(codexInstructionsAfterInput(slug)).toBe(false);
+  });
+
+  it("keeps the legacy layout when the model is missing", () => {
+    expect(codexInstructionsAfterInput(undefined)).toBe(false);
+  });
+});
+
+describe("codexFinalizeBody — leading instructions layout (GPT-6.2+)", () => {
+  const CODEX = "You are Codex, based on GPT-6.\nSecond line.";
+  const astra = (over: Record<string, any> = {}) => base({ model: "gpt-6.3-astra", ...over });
+  const user = { type: "message", role: "user", content: [{ type: "input_text", text: "hi" }] };
+
+  it("moves the template into the FIRST developer message and removes the top-level field", () => {
+    const out = codexFinalizeBody(astra(), { model: "gpt-6.3-astra", modelInstructions: CODEX });
+    expect(out).not.toHaveProperty("instructions");
+    expect(out.input[0]).toEqual({ type: "message", role: "developer", content: [{ type: "input_text", text: CODEX }] });
+    expect(out.input[1]).toEqual(user);
+  });
+
+  it("keeps the client's instructions verbatim as the NEXT developer message", () => {
+    const out = codexFinalizeBody(astra({ instructions: "client rules\nmore" }), { model: "gpt-6.3-astra", modelInstructions: CODEX });
+    expect(out).not.toHaveProperty("instructions");
+    expect(out.input[0].content[0].text).toBe(CODEX);
+    expect(out.input[1]).toEqual({ type: "message", role: "developer", content: [{ type: "input_text", text: "client rules\nmore" }] });
+    expect(out.input[2]).toEqual(user);
+  });
+
+  it("does NOT inject the template twice when the client's instructions ARE the full template", () => {
+    const out = codexFinalizeBody(astra({ instructions: CODEX }), { model: "gpt-6.3-astra", modelInstructions: CODEX });
+    expect(out).not.toHaveProperty("instructions");
+    expect(out.input).toHaveLength(2);
+    expect(out.input.filter((i: any) => i.role === "developer")).toHaveLength(1);
+    expect(out.input[0].content[0].text).toBe(CODEX);
+  });
+
+  it("keeps a client prompt that shares the template's first line but differs in the body", () => {
+    // The legacy layout drops this on a first-line match. The leading layout
+    // must not: silently discarding part of what the client said changes
+    // model behaviour, and this exact case is excluded from the A/B.
+    const out = codexFinalizeBody(astra({ instructions: "You are Codex, based on GPT-6.\nDIFFERENT tail" }), { model: "gpt-6.3-astra", modelInstructions: CODEX });
+    expect(out.input).toHaveLength(3);
+    expect(out.input[1].content[0].text).toBe("You are Codex, based on GPT-6.\nDIFFERENT tail");
+  });
+
+  it("does not prepend a blank client prompt, but still removes the top-level field", () => {
+    const out = codexFinalizeBody(astra({ instructions: "   " }), { model: "gpt-6.3-astra", modelInstructions: CODEX });
+    expect(out).not.toHaveProperty("instructions");
+    expect(out.input).toHaveLength(2);
+    expect(out.input[0].content[0].text).toBe(CODEX);
+  });
+
+  it("treats a non-string client instructions field as absent (same as the legacy layout)", () => {
+    // Pinned on purpose: only a STRING is ever carried into input. Anything
+    // else (an array, null, a number) is dropped exactly as the legacy layout
+    // overwrote it, so the two layouts cannot diverge on malformed input.
+    for (const bad of [null, 123, [{ type: "input_text", text: "x" }], { text: "x" }]) {
+      const out = codexFinalizeBody(astra({ instructions: bad }), { model: "gpt-6.3-astra", modelInstructions: CODEX });
+      expect(out).not.toHaveProperty("instructions");
+      expect(out.input).toHaveLength(2);
+      expect(out.input[0].content[0].text).toBe(CODEX);
+      expect(out.input[1]).toEqual(user);
+    }
+  });
+
+  it("leaves the client's field exactly as arrived when no template is synced", () => {
+    const present = codexFinalizeBody(astra({ instructions: "client rules" }), { model: "gpt-6.3-astra" });
+    expect(present.instructions).toBe("client rules");
+    expect(present.input).toEqual([user]);
+    const blank = codexFinalizeBody(astra({ instructions: "client rules" }), { model: "gpt-6.3-astra", modelInstructions: "   " });
+    expect(blank.instructions).toBe("client rules");
+    expect(blank.input).toEqual([user]);
+    const absent = codexFinalizeBody(astra(), { model: "gpt-6.3-astra" });
+    expect(absent).not.toHaveProperty("instructions");
+    expect(absent.input).toEqual([user]);
+  });
+
+  it("preserves normalized Responses guidance and only merges full duplicates", () => {
+    const opts = { model: "gpt-6.3-astra", modelInstructions: CODEX };
+    for (const system of [CODEX, "own", "  other  "]) {
+      const body = astra({ instructions: "own", system, input: "hi" });
+      const out = codexFinalizeBody(body, opts);
+      expect(out).not.toHaveProperty("system");
+      expect(out.input.map((x: any) => x.content[0].text)).toEqual(
+        [...new Set([CODEX, "own", system]), "hi"],
+      );
+      expect(body.system).toBe(system);
+      expect(codexFinalizeBody(body, { model: opts.model }).system).toBe(system);
+      expect(codexFinalizeBody(body, { ...opts, model: "gpt-6.1-sol" }).system).toBe(system);
+    }
+  });
+
+  it("leaves history order untouched: the template is prepended, nothing is re-scanned", () => {
+    const history = [
+      { type: "message", role: "developer", content: [{ type: "input_text", text: CODEX }] },
+      user,
+      { type: "message", role: "assistant", content: [{ type: "output_text", text: "done" }] },
+    ];
+    const out = codexFinalizeBody(astra({ input: history }), { model: "gpt-6.3-astra", modelInstructions: CODEX });
+    expect(out.input).toHaveLength(4);
+    expect(out.input.slice(1)).toEqual(history);
+  });
+
+  it("keeps the legacy layout byte-for-byte for a model outside the gate", () => {
+    const legacy = codexFinalizeBody(base({ model: "gpt-6.1-sol", instructions: "client rules" }), { model: "gpt-6.1-sol", modelInstructions: CODEX });
+    expect(legacy.instructions).toBe(CODEX);
+    expect(legacy.input[0].role).toBe("developer");
+    expect(legacy.input[0].content[0].text).toBe("client rules");
+  });
+
+  it("keeps the legacy layout when the caller passes no model at all", () => {
+    const out = codexFinalizeBody(base({ model: "gpt-6.3-astra", instructions: "client rules" }), { modelInstructions: CODEX });
+    expect(out.instructions).toBe(CODEX);
+  });
+});
+
+describe("codexFinalizeBody — cache key across the two layouts", () => {
+  const CODEX = "You are Codex, based on GPT-6.\nSecond line.";
+  const user = { type: "message", role: "user", content: [{ type: "input_text", text: "hi" }] };
+
+  it("derives the SAME key in both layouts for identical conversation content", () => {
+    // The anchor is the APPLIED template + first user turn + session id. The
+    // leading layout removes out.instructions, so a field-equality anchor
+    // would silently drop the template and reset keys on every sync.
+    const opts = { modelInstructions: CODEX, sessionId: "s1" };
+    const legacy = codexFinalizeBody(base({ model: "gpt-6.1-sol", input: [user] }), { ...opts, model: "gpt-6.1-sol" });
+    const leading = codexFinalizeBody(base({ model: "gpt-6.3-astra", input: [user] }), { ...opts, model: "gpt-6.3-astra" });
+    expect(leading.prompt_cache_key).toBe(legacy.prompt_cache_key);
+    expect(leading.prompt_cache_key).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  });
+
+  it("still changes the key when the applied template changes (leading layout)", () => {
+    const a = codexFinalizeBody(base({ model: "gpt-6.3-astra", input: [user] }), { model: "gpt-6.3-astra", modelInstructions: "codex-a", sessionId: "s1" });
+    const b = codexFinalizeBody(base({ model: "gpt-6.3-astra", input: [user] }), { model: "gpt-6.3-astra", modelInstructions: "codex-b", sessionId: "s1" });
+    expect(a.prompt_cache_key).not.toBe(b.prompt_cache_key);
+  });
+
+  it("ignores a drifting client preamble in the leading layout too", () => {
+    const turn = (marker: string) => codexFinalizeBody(base({
+      model: "gpt-6.3-astra",
+      instructions: `client prompt ${marker}`,
+      input: [
+        { type: "message", role: "developer", content: [{ type: "input_text", text: `volatile ${marker}` }] },
+        user,
+      ],
+    }), { model: "gpt-6.3-astra", modelInstructions: CODEX });
+    expect(turn("t2").prompt_cache_key).toBe(turn("t1").prompt_cache_key);
+  });
+
+  it("does not anchor on the client's prompt when no template is synced (leading-layout model)", () => {
+    const turn = (marker: string) => codexFinalizeBody(base({
+      model: "gpt-6.3-astra", instructions: `client prompt ${marker}`, input: [user],
+    }), { model: "gpt-6.3-astra", modelInstructions: "   " });
+    expect(turn("t2").prompt_cache_key).toBe(turn("t1").prompt_cache_key);
+  });
+
+  it("passes a client-supplied prompt_cache_key through untouched in the leading layout", () => {
+    const out = codexFinalizeBody(base({ model: "gpt-6.3-astra", prompt_cache_key: "client-key" }), { model: "gpt-6.3-astra", modelInstructions: CODEX, sessionId: "s1" });
+    expect(out.prompt_cache_key).toBe("client-key");
+    expect(codexSessionKey(out)).toBe("client-key");
+  });
+
+  it("does not mutate the caller's body in the leading layout", () => {
+    const body = base({ model: "gpt-6.3-astra", instructions: "client rules", input: [user] });
+    const snapshot = JSON.stringify(body);
+    codexFinalizeBody(body, { model: "gpt-6.3-astra", modelInstructions: CODEX });
+    expect(JSON.stringify(body)).toBe(snapshot);
   });
 });
 

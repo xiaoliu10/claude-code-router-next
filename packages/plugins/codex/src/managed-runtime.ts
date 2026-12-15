@@ -97,7 +97,7 @@ export function codexAccountHeaders(input: {
 export interface CodexRuntimeOptions {
   service: CodexServiceLike;
   /** ctx.host.getDirectDispatcher — fixed origins bypass CCR/proxy env routing. */
-  host: { getDirectDispatcher: () => unknown };
+  host: { getDirectDispatcher: () => unknown; getSubscriptionDispatcher?: () => unknown };
   /** Activation logger (classifications only, never credentials). */
   log?: { info(msg: string): void; warn(msg: string): void; error(msg: string): void };
 }

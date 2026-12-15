@@ -512,6 +512,115 @@ describe("codex plugin integration — data plane through the real server", () =
     } finally { await app.app.close(); }
   });
 
+  it("GPT-6.2+ model: template leads input as a developer message on BOTH entrypoints; tools and session headers intact", async () => {
+    // End-to-end through the real server + production installer: the layout
+    // decision must hold after the Messages adapter rebuilds the body, not
+    // only on the direct Responses path.
+    await installViaProductionInstaller();
+    // Scoped to this test: the shared MODELS fixture drives other tests'
+    // model-list assertions, so the GPT-6.2+ slug lives only here.
+    const ASTRA = "INSTR-ASTRA-6.3";
+    // writeCredential(extra) merges into `account`, so the top-level model
+    // list is rewritten here to carry the GPT-6.2+ slug's template.
+    writeCredential();
+    const credPath = join(configDir, "codex-credentials.json");
+    const cred = JSON.parse(readFileSync(credPath, "utf8"));
+    cred.models = [
+      { slug: "gpt-5.1-codex", displayName: "Codex", instructions: "INSTR-CODEX" },
+      { slug: "gpt-6.3-astra", displayName: "Astra", instructions: ASTRA },
+    ];
+    writeFileSync(credPath, JSON.stringify(cred), { mode: 0o600 });
+    const upstream = scenarioUpstream(() => upstream.sseOk());
+    vi.stubGlobal("fetch", upstream.impl);
+    const config = baseConfig();
+    config.providers[0] = managedProvider(["gpt-5.1-codex", "gpt-6.3-astra"]);
+    const app = await startServer(config);
+    try {
+      await wire(app, config);
+      const viaMessages = await app.app.inject({
+        method: "POST", url: "/v1/messages", headers: { "user-agent": CODEX_UA },
+        payload: msgPayload({
+          model: "codex-subscription,gpt-6.3-astra",
+          system: "client rules",
+          messages: [{ role: "user", content: "weather in sf?" }],
+          tools: [{ type: "function", name: "get_weather", description: "w",
+            input_schema: { type: "object", properties: { city: { type: "string" } } } }],
+        }),
+      });
+      expect(viaMessages.statusCode, viaMessages.body).toBe(200);
+      const viaResponses = await app.app.inject({
+        method: "POST", url: "/v1/responses",
+        payload: { model: "codex-subscription,gpt-6.3-astra", instructions: "client rules", stream: true,
+          input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "hi" }] }] },
+      });
+      expect(viaResponses.statusCode, viaResponses.body).toBe(200);
+      const calls = upstream.calls.filter((c) => c.url === UPSTREAM);
+      expect(calls.length).toBe(2);
+      for (const call of calls) {
+        const wireBody = JSON.parse(call.init.body);
+        // The synced template leads input as the first developer message and
+        // the top-level instructions field is gone, on both entrypoints.
+        expect(wireBody).not.toHaveProperty("instructions");
+        expect(wireBody.input[0]).toMatchObject({ type: "message", role: "developer" });
+        expect(wireBody.input[0].content[0].text).toBe(ASTRA);
+        // Stable conversation identity: body key and both headers agree.
+        const headers = new Headers(call.init.headers);
+        expect(wireBody.prompt_cache_key).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+        expect(headers.get("session-id")).toBe(wireBody.prompt_cache_key);
+        expect(headers.get("thread-id")).toBe(wireBody.prompt_cache_key);
+        expect(wireBody.store).toBe(false);
+        expect(wireBody.stream).toBe(true);
+      }
+      // /v1/messages: the client's system prompt rides the top-level
+      // `instructions` field into the finalizer and is kept VERBATIM as the
+      // developer message right after the template; tools survive.
+      const messagesBody = JSON.parse(calls[0].init.body);
+      expect(messagesBody.input[1]).toMatchObject({ type: "message", role: "developer" });
+      expect(messagesBody.input[1].content[0].text).toBe("client rules");
+      expect(messagesBody.input[2].role).toBe("user");
+      expect(Array.isArray(messagesBody.tools)).toBe(true);
+      expect(messagesBody.tools[0].type).toBe("function");
+      const responsesBody = JSON.parse(calls[1].init.body);
+      expect(responsesBody).not.toHaveProperty("system");
+      expect(responsesBody.input[1]).toEqual(messagesBody.input[1]);
+      expect(responsesBody.input[2].role).toBe("user");
+
+      // Follow the initial user turn with a matched tool call and result on
+      // both paths. Replay fixed history so only the client adapter differs.
+      const model = "codex-subscription,gpt-6.3-astra";
+      const followups = [
+        { url: "/v1/messages", payload: msgPayload({ model, system: "client rules", messages: [
+          { role: "user", content: "weather in sf?" },
+          { role: "assistant", content: [{ type: "tool_use", id: "call1", name: "get_weather", input: {} }] },
+          { role: "user", content: [{ type: "tool_result", tool_use_id: "call1", content: "sunny" }] },
+        ] }) },
+        { url: "/v1/responses", payload: { model, instructions: "client rules", stream: true, input: [
+          { type: "message", role: "user", content: [{ type: "input_text", text: "hi" }] },
+          { type: "function_call", call_id: "call1", name: "get_weather", arguments: "{}" },
+          { type: "function_call_output", call_id: "call1", output: "sunny" },
+        ] } },
+      ];
+      for (const [index, request] of followups.entries()) {
+        const result = await app.app.inject({ method: "POST", headers: { "user-agent": CODEX_UA }, ...request });
+        expect(result.statusCode, result.body).toBe(200);
+        const sent = upstream.calls.filter((c) => c.url === UPSTREAM);
+        expect(sent).toHaveLength(3 + index);
+        const call = sent[2 + index];
+        const next = JSON.parse(call.init.body);
+        const first = JSON.parse(calls[index].init.body);
+        expect(next.input.slice(0, 3)).toEqual(first.input);
+        expect(next.input.slice(3)).toMatchObject([
+          { type: "function_call", call_id: "call1", name: "get_weather" },
+          { type: "function_call_output", call_id: "call1", output: "sunny" },
+        ]);
+        expect(next.prompt_cache_key).toBe(first.prompt_cache_key);
+        const headers = new Headers(call.init.headers);
+        expect(headers.get("session-id")).toBe(first.prompt_cache_key);
+        expect(headers.get("thread-id")).toBe(first.prompt_cache_key);
+      }
+    } finally { await app.app.close(); }
+  });
+
   it("SSE terminal error is surfaced, not forwarded as content", async () => {
     await installViaProductionInstaller();
     writeCredential();

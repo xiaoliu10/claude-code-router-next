@@ -242,7 +242,9 @@ export class CodexTransformer implements PluginTransformer {
     const originalTier = context?.req?.body?.service_tier;
     const source = serviceTier === "follow" && request.service_tier === undefined && typeof originalTier === "string"
       ? { ...request, service_tier: originalTier } : request;
-    const body = codexFinalizeBody(source, { modelInstructions, sessionId, serviceTier });
+    // `model` rides along so the instructions layout gate uses the very slug
+    // that looked the template up (never a re-parse of the request).
+    const body = codexFinalizeBody(source, { model, modelInstructions, sessionId, serviceTier });
     // Remember the finalized session key so the response phase can attribute
     // quota observations to the same conversation without touching the body.
     if (context) context.codexSessionKey = codexSessionKey(body);
