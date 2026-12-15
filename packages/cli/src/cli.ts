@@ -9,7 +9,7 @@ import {
 } from "./utils/processCheck";
 import { runModelSelector } from "./utils/modelSelector";
 import { activateCommand } from "./utils/activateCommand";
-import { readConfigFile } from "./utils";
+import { readConfigFile, readConfigFileSafe } from "./utils";
 import { version } from "../package.json";
 import { spawn, exec } from "child_process";
 import {getPresetDir, loadConfigFromManifest, PID_FILE, readPresetFile, REFERENCE_COUNT_FILE} from "@wengine-ai/claude-code-router-shared";
@@ -92,6 +92,29 @@ Examples:
   ccr ui
 `;
 
+async function isServiceHealthy(timeoutMs = 1500): Promise<boolean> {
+  try {
+    // Read without the bootstrap auto-create side effect: a probe must never
+    // materialize or replace config.json.
+    const config = await readConfigFileSafe();
+    const port = Number(config.PORT) || 3456;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/health`, {
+        signal: controller.signal,
+      });
+      if (!response.ok) return false;
+      const body: any = await response.json().catch(() => null);
+      return body?.status === "ok";
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    return false;
+  }
+}
+
 async function waitForService(
   timeout = 10000,
   initialDelay = 1000
@@ -101,13 +124,15 @@ async function waitForService(
 
   const startTime = Date.now();
   while (Date.now() - startTime < timeout) {
-    const isRunning = isServiceRunning()
-    if (isRunning) {
+    // HTTP health is authoritative. A stale/missing PID file while Desktop
+    // owns the port used to make this return false and trigger destructive
+    // "default configuration" recovery.
+    if (await isServiceHealthy()) {
       // Wait for an additional short period to ensure service is fully ready
       await new Promise((resolve) => setTimeout(resolve, 500));
       return true;
     }
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await new Promise((resolve) => setTimeout(resolve, 200));
   }
   return false;
 }
@@ -307,38 +332,7 @@ async function main() {
       await activateCommand();
       break;
     case "code":
-      if (!isRunning) {
-        console.log("Service not running, starting service...");
-        const cliPath = join(__dirname, "cli.js");
-        const startProcess = spawn("node", [cliPath, "start"], {
-          detached: true,
-          stdio: "ignore",
-        });
-
-        startProcess.on("error", (error) => {
-          console.error("Failed to start service:", error.message);
-          process.exit(1);
-        });
-
-        startProcess.unref();
-
-        if (await waitForService()) {
-          const codeArgs = process.argv.slice(3);
-          executeCodeCommand(codeArgs);
-        } else {
-          console.error(
-            "Service startup timeout, please manually run `ccr start` to start the service"
-          );
-          process.exit(1);
-        }
-      } else {
-        const codeArgs = process.argv.slice(3);
-        executeCodeCommand(codeArgs);
-      }
-      break;
-    case "ui":
-      // Check if service is running
-      if (!isRunning) {
+      if (!(await isServiceHealthy())) {
         console.log("Service not running, starting service...");
         const cliPath = join(__dirname, "cli.js");
         const startProcess = spawn("node", [cliPath, "start"], {
@@ -354,73 +348,41 @@ async function main() {
         startProcess.unref();
 
         if (!(await waitForService())) {
-          // If service startup fails, try to start with default config
-          console.log(
-            "Service startup timeout, trying to start with default configuration..."
+          console.error(
+            "Service startup timeout, please manually run `ccr start` to start the service"
           );
-          const {
-            initDir,
-            writeConfigFile,
-            backupConfigFile,
-          } = require("./utils");
-          const { getDefaultClientsConfig } = require("@wengine-ai/claude-code-router-shared");
+          process.exit(1);
+        }
+      }
+      {
+        const codeArgs = process.argv.slice(3);
+        executeCodeCommand(codeArgs);
+      }
+      break;
+    case "ui":
+      // A Desktop-owned or watchdog-started gateway may be healthy without a
+      // matching PID file. Probe HTTP first: never spawn a duplicate starter
+      // and NEVER rewrite an existing configuration because startup timed out.
+      if (!(await isServiceHealthy())) {
+        console.log("Service not running, starting service...");
+        const cliPath = join(__dirname, "cli.js");
+        const startProcess = spawn("node", [cliPath, "start"], {
+          detached: true,
+          stdio: "ignore",
+        });
 
-          try {
-            // Initialize directories
-            await initDir();
+        startProcess.on("error", (error) => {
+          console.error("Failed to start service:", error.message);
+          process.exit(1);
+        });
 
-            // Backup existing config file if it exists
-            const backupPath = await backupConfigFile();
-            if (backupPath) {
-              console.log(
-                `Backed up existing configuration file to ${backupPath}`
-              );
-            }
+        startProcess.unref();
 
-            // Create a minimal default config file
-            await writeConfigFile({
-              PORT: 3456,
-              Providers: [],
-              Router: {},
-              Clients: getDefaultClientsConfig(),
-            });
-            console.log(
-              "Created minimal default configuration file at ~/.claude-code-router/config.json"
-            );
-            console.log(
-              "Please edit this file with your actual configuration."
-            );
-
-            // Try starting the service again
-            const restartProcess = spawn("node", [cliPath, "start"], {
-              detached: true,
-              stdio: "ignore",
-            });
-
-            restartProcess.on("error", (error) => {
-              console.error(
-                "Failed to start service with default config:",
-                error.message
-              );
-              process.exit(1);
-            });
-
-            restartProcess.unref();
-
-            if (!(await waitForService(15000))) {
-              // Wait a bit longer for the first start
-              console.error(
-                "Service startup still failing. Please manually run `ccr start` to start the service and check the logs."
-              );
-              process.exit(1);
-            }
-          } catch (error: any) {
-            console.error(
-              "Failed to create default configuration:",
-              error.message
-            );
-            process.exit(1);
-          }
+        if (!(await waitForService())) {
+          console.error(
+            "Service startup timeout; existing configuration was left unchanged. Run `ccr start` to inspect startup errors."
+          );
+          process.exit(1);
         }
       }
 
