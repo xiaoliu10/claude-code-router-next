@@ -648,7 +648,7 @@ test("formatMs/formatSpeed/formatSuccessRate follow the summary-card contract", 
 test("records: normalizeRecord whitelists fields; responseBody/sessionId never reach render data", () => {
   const r = Q.normalizeRecord({
     timestamp: "2026-11-17T09:05:03Z", provider: "alpha", model: "m1",
-    originalModel: "m0", upstreamModel: "m2", clientType: "claude-code", scenarioType: "think",
+    originalModel: "m0", upstreamModel: "m2", modelFamily: "opus", clientType: "claude-code", scenarioType: "think",
     inputTokens: 10, effectiveInputTokens: 13, outputTokens: 5, cacheReadTokens: 1, cacheWriteTokens: 2,
     ttftMs: 300, tokensPerSecond: 42.5, durationMs: 1500,
     status: "error", usageEstimated: true, errorMessage: "boom",
@@ -656,7 +656,7 @@ test("records: normalizeRecord whitelists fields; responseBody/sessionId never r
   })
   assert.deepEqual(plain(r), {
     timestamp: "2026-11-17T09:05:03Z", provider: "alpha", model: "m1",
-    originalModel: "m0", upstreamModel: "m2", clientType: "claude-code", scenarioType: "think",
+    originalModel: "m0", upstreamModel: "m2", modelFamily: "opus", clientType: "claude-code", scenarioType: "think",
     inputTokens: 10, effectiveInputTokens: 13, outputTokens: 5, cacheReadTokens: 1, cacheWriteTokens: 2,
     ttftMs: 300, tokensPerSecond: 42.5, durationMs: 1500,
     status: "error", usageEstimated: true, errorMessage: "boom",

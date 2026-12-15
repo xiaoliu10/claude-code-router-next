@@ -1102,6 +1102,7 @@
       model: toStr(o.model) || '—',
       originalModel: toStr(o.originalModel),
       upstreamModel: toStr(o.upstreamModel),
+      modelFamily: toStr(o.modelFamily),
       clientType: toStr(o.clientType),
       scenarioType: toStr(o.scenarioType) || 'default',
       inputTokens: toNum(o.inputTokens),
@@ -3544,7 +3545,7 @@
       var t = new Date(s);
       return Number.isNaN(t.getTime()) ? s : formatClock(t.getTime());
     }
-    var RECORD_HEADERS = ['时间', '提供方', '路由', '客户端', '输入（未命中）', '输出', '缓存读', '缓存写', '耗时', 'TTFT', '速度', '状态'];
+    var RECORD_HEADERS = ['时间', '提供方', '模型', '路由', '客户端', '输入（未命中）', '输出', '缓存读', '缓存写', '耗时', 'TTFT', '速度', '状态'];
     function recordsTokenCell(value) {
       return {
         text: value == null ? '—' : formatCompact(value),
@@ -3561,7 +3562,7 @@
       var thead = el('thead');
       var hr = el('tr');
       RECORD_HEADERS.forEach(function (h, i) {
-        var th = el('th', i >= 4 && i <= 10 ? 'num' : null, h);
+        var th = el('th', i >= 5 && i <= 11 ? 'num' : null, h);
         th.setAttribute('scope', 'col');
         hr.appendChild(th);
       });
@@ -3575,10 +3576,17 @@
         if (r.timestamp) timeTd.title = r.timestamp;
         tr.appendChild(timeTd);
         tr.appendChild(el('td', null, r.provider));
+        // Mirrors the Web usage table: the model column carries the routing
+        // chain (request → routed → upstream), the route column carries the
+        // family/scenario tag only.
         var chain = modelChain(r);
         var modelTd = el('td', 'cell-route', chain);
         modelTd.title = chain;
         tr.appendChild(modelTd);
+        var routeTag = r.modelFamily
+          ? r.modelFamily + '/' + (r.scenarioType || 'default')
+          : (r.scenarioType || 'default');
+        tr.appendChild(el('td', null, routeTag));
         tr.appendChild(el('td', null, clientLabel(r.clientType)));
         tr.appendChild(recordsNumCell(recordsTokenCell(cacheMissInputTokens(r))));
         tr.appendChild(recordsNumCell(recordsTokenCell(r.outputTokens)));
