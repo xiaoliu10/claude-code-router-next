@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +8,10 @@ import { join } from "node:path";
 const tempHome = mkdtempSync(join(tmpdir(), "ccr-responses-nonstream-"));
 for (const key of ["HOME", "USERPROFILE", "CCR_CONFIG_DIR"]) vi.stubEnv(key, tempHome);
 const { OpenAIResponsesTransformer } = await import("../transformer/openai.responses.transformer");
+afterAll(() => {
+  vi.unstubAllEnvs();
+  rmSync(tempHome, { recursive: true, force: true });
+});
 
 /**
  * A non-stream /v1/responses client routed to an Anthropic-compatible provider
@@ -109,6 +113,81 @@ describe("non-stream Anthropic body → Responses API shape", () => {
     expect(JSON.parse(text).output).toEqual([]);
   });
 
+  it("treats null or absent content as an empty answer instead of a chat wrap", async () => {
+    for (const content of [null, undefined]) {
+      const body = anthropicMessage([] as any);
+      if (content === null) body.content = null as any;
+      else delete (body as any).content;
+      const { out, text } = await convert(body, { status: 200 });
+      const payload = JSON.parse(text);
+      expect(payload.object).toBe("response");
+      expect(payload.output).toEqual([]);
+      expect(out.status).toBe(200);
+    }
+  });
+
+  it("ignores junk entries inside the content array", async () => {
+    const { text } = await convert(anthropicMessage([
+      null,
+      "loose string",
+      42,
+      { type: "text", text: "kept" },
+    ] as any));
+    const payload = JSON.parse(text);
+    expect(payload.output).toHaveLength(1);
+    expect(payload.output[0].content).toEqual([{ type: "output_text", text: "kept" }]);
+  });
+
+  it("passes an already-serialized tool input through without double encoding", async () => {
+    const { text } = await convert(anthropicMessage([
+      { type: "tool_use", id: "toolu_s", name: "read_file", input: "{\"path\":\"a.ts\"}" },
+    ]));
+    expect(JSON.parse(text).output[0].arguments).toBe("{\"path\":\"a.ts\"}");
+  });
+
+  it("keeps a non-2xx status on an Anthropic message body", async () => {
+    const { out } = await convert(anthropicMessage([{ type: "text", text: "partial" }]), { status: 400 });
+    expect(out.status).toBe(400);
+  });
+
+  it("omits usage when the upstream reported none", async () => {
+    const body = anthropicMessage([{ type: "text", text: "x" }]);
+    delete (body as any).usage;
+    const { text } = await convert(body);
+    expect(JSON.parse(text)).not.toHaveProperty("usage");
+  });
+
+  it("records the inclusive Anthropic format for inclusive-cache providers", async () => {
+    const context = ctx({ provider: { cacheMode: "inclusive" } });
+    await convert(anthropicMessage([{ type: "text", text: "x" }]), {}, context);
+    expect(context.req.sourceInputUsage).toMatchObject({ format: "anthropic-inclusive" });
+  });
+
+  it("passes a native Responses body through instead of destroying its output", async () => {
+    const native = {
+      id: "resp_native_1",
+      object: "response",
+      status: "completed",
+      model: "gpt-x",
+      output: [
+        { type: "message", role: "assistant", content: [{ type: "output_text", text: "native text" }] },
+        { type: "function_call", call_id: "call_1", name: "read_file", arguments: "{\"path\":\"a.ts\"}" },
+      ],
+      usage: { input_tokens: 5, output_tokens: 7 },
+    };
+    const { out, text } = await convert(native);
+    expect(out.status).toBe(200);
+    expect(JSON.parse(text)).toEqual(native);
+  });
+
+  it("returns a degenerate JSON body untouched instead of throwing", async () => {
+    for (const body of ["null", "[]", "42", "\"text\""]) {
+      const { out, text } = await convert(body, { status: 418 });
+      expect(out.status).toBe(418);
+      expect(text).toBe(body);
+    }
+  });
+
   it("accepts a string content body as a single text block", async () => {
     const { text } = await convert(anthropicMessage("plain answer" as any));
     const payload = JSON.parse(text);
@@ -146,6 +225,7 @@ describe("non-stream Anthropic body → Responses API shape", () => {
       headers: { "Content-Type": "text/plain" },
     });
     expect(out.status).toBe(502);
+    expect(out.headers.get("Content-Type")).toBe("text/plain");
     expect(text).toBe("data: {\"type\":\"message_start\"}\n\n");
   });
 
@@ -166,9 +246,3 @@ describe("non-stream Anthropic body → Responses API shape", () => {
     expect(payload.output[1]).toMatchObject({ type: "function_call", call_id: "call_1", name: "read_file", arguments: "{\"path\":\"a.ts\"}" });
   });
 });
-
-afterAllCleanup();
-function afterAllCleanup() {
-  // vitest runs afterAll hooks registered at module scope; keep the temp home tidy.
-  process.on("exit", () => { try { rmSync(tempHome, { recursive: true, force: true }); } catch { /* best effort */ } });
-}

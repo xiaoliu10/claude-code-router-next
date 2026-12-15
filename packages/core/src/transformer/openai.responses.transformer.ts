@@ -1161,18 +1161,30 @@ export class OpenAIResponsesTransformer implements Transformer {
         headers: response.headers,
       });
     }
-    const format = json?.type === "message"
+    if (json === null || typeof json !== "object" || Array.isArray(json)) {
+      // A degenerate body (null, array, scalar) has no shape to wrap. Returning
+      // it untouched avoids both a fabricated empty success and the TypeError
+      // an unguarded wrap used to throw out of this method.
+      return new Response(text, {
+        status: response.status,
+        statusText: response.statusText,
+        headers: response.headers,
+      });
+    }
+    const format = json.type === "message"
       ? (context?.provider?.cacheMode === "inclusive" ? "anthropic-inclusive" : "anthropic")
-      : json?.object === "response" ? "responses" : "chat";
-    captureInputUsage(startInputUsageCapture(context?.req, format), json?.usage);
-    // Some Anthropic-compatible gateways answer with a bare string body.
-    const anthropicBlocks = json?.type !== "message"
+      : json.object === "response" ? "responses" : "chat";
+    captureInputUsage(startInputUsageCapture(context?.req, format), json.usage);
+    // An Anthropic message without content blocks is a legitimately empty
+    // answer, so it still takes the Anthropic path (empty output, upstream
+    // status kept) instead of the chat wrap that fabricates an empty message.
+    const anthropicBlocks = json.type !== "message"
       ? null
       : Array.isArray(json.content)
         ? json.content
         : typeof json.content === "string"
           ? [{ type: "text", text: json.content }]
-          : null;
+          : [];
     if (anthropicBlocks) {
       return new Response(
         JSON.stringify(this.wrapAnthropicInResponses(json, anthropicBlocks)),
@@ -1182,9 +1194,18 @@ export class OpenAIResponsesTransformer implements Transformer {
         }
       );
     }
-    if (json?.type === "error") {
+    if (json.type === "error") {
       // An upstream Anthropic error must stay an error. Wrapping it into a
       // successful Responses envelope hides the failure behind an empty 200.
+      return new Response(text, {
+        status: response.status,
+        statusText: response.statusText,
+        headers: response.headers,
+      });
+    }
+    if (json.object === "response" && Array.isArray(json.output)) {
+      // Already the client's own protocol. Re-wrapping it through the chat
+      // shape read choices[0] and destroyed the upstream output array.
       return new Response(text, {
         status: response.status,
         statusText: response.statusText,
@@ -1787,7 +1808,11 @@ export class OpenAIResponsesTransformer implements Transformer {
           status: "completed",
           call_id: callId,
           name: typeof block.name === "string" ? block.name : "",
-          arguments: JSON.stringify(block.input ?? {}),
+          // Anthropic sends an object, but a gateway may already hand back
+          // serialized JSON; re-stringifying it would double-encode.
+          arguments: typeof block.input === "string"
+            ? block.input
+            : JSON.stringify(block.input ?? {}),
         });
       }
     }
@@ -1830,9 +1855,9 @@ export class OpenAIResponsesTransformer implements Transformer {
     }
 
     return {
-      id: chatJson.id || `resp_${Date.now()}`,
+      id: chatJson?.id || `resp_${Date.now()}`,
       object: "response",
-      model: chatJson.model,
+      model: chatJson?.model,
       output,
       usage: chatJson.usage ? {
         ...this.buildResponsesUsage(chatJson.usage),
