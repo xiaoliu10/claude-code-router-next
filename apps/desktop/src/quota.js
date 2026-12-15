@@ -1128,9 +1128,10 @@
       records: Array.isArray(s.records) ? s.records.map(normalizeRecord) : [],
     };
   }
-  // Route column shows the routing chain originalModel → model → upstreamModel;
+  // Model column shows the routing chain originalModel → model → upstreamModel;
   // adjacent identical legs collapse so an unchanged route doesn't read as a
-  // "m → m" hop (mirrors the Web usage table).
+  // "m → m" hop (mirrors the Web usage table). The route column shows the
+  // family/scenario tag only.
   function modelChain(r) {
     var o = r && typeof r === 'object' ? r : {};
     var model = toStr(o.model) || '—';
@@ -1543,9 +1544,9 @@
     var RECORD_PROVIDERS = ['alpha.example.com', 'beta.example.com'];
     var RECORD_CLIENTS = ['claude-code', 'codex', 'pi'];
     var RECORD_CHAINS = [
-      { original: null, model: 'claude-sonnet-4-5', upstream: null },
-      { original: 'claude-opus-4-5', model: 'glm-5', upstream: 'glm-5-air' },
-      { original: 'gpt-5-codex', model: 'gpt-5-codex', upstream: null },
+      { original: null, model: 'claude-sonnet-4-5', upstream: null, family: 'sonnet' },
+      { original: 'claude-opus-4-5', model: 'glm-5', upstream: 'glm-5-air', family: 'opus' },
+      { original: 'gpt-5-codex', model: 'gpt-5-codex', upstream: null, family: null },
     ];
     var RECORD_COUNTS = { today: 45, '7d': 132, '30d': 260, all: 320 };
     function previewRecords() {
@@ -1568,6 +1569,7 @@
           model: chain.model,
           originalModel: chain.original,
           upstreamModel: chain.upstream,
+          modelFamily: chain.family,
           clientType: RECORD_CLIENTS[i % RECORD_CLIENTS.length],
           scenarioType: i % 4 === 0 ? 'background' : 'default',
           inputTokens: 1200 + (i % 7) * 350,

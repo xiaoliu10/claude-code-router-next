@@ -505,6 +505,9 @@ function recordsHarness() {
   // Route hops on row 1: the route cell must render the full chain as text.
   all[1].originalModel = 'orig-model';
   all[1].upstreamModel = 'up-model';
+  // Legacy gateway payload without modelFamily: the route cell falls back to
+  // the scenario tag alone.
+  all[2].modelFamily = null;
   return harness({ usage_records: args => {
     const page = Math.max(1, args.page || 1);
     const size = Math.min(50, Math.max(1, args.pageSize || 20));
@@ -822,6 +825,8 @@ test('interaction: records table never echoes responseBody/sessionId and keeps X
   assert.equal(routedCell.textContent, 'orig-model → <b>bold</b>-model → up-model');
   assert.equal(routedCell.title, routedCell.textContent);
   assert.equal(rows[1].children[3].textContent, 'opus/default');
+  // Legacy row without modelFamily renders the scenario tag alone.
+  assert.equal(rows[2].children[3].textContent, 'default');
 });
 
 test('interaction: records empty period shows the shared empty note and disables both pager buttons', async () => {
