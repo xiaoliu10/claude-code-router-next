@@ -207,6 +207,7 @@ body {
 .route-input:focus-visible { outline: 2px solid var(--ring); outline-offset: 0; }
 .route-clear { flex: none; }
 .model-picker { flex: 1; min-width: 0; }
+.route-disabled-hint { color: var(--warn); font-size: 12px; margin-top: 2px; }
 .model-picker > input { box-sizing: border-box; width: 100%; cursor: pointer; padding-right: 20px; }
 .model-picker:has(> input:not(:disabled)) { position: relative; }
 .model-picker:has(> input:not(:disabled))::after { content: '▾'; position: absolute; right: 7px; top: 4px; pointer-events: none; color: var(--text-3); }

@@ -11,15 +11,17 @@ pub struct TrayProvider {
     pub models: Vec<String>,
 }
 
-/// Routing-target catalog with enough raw config to explain WHY a target is
-/// unavailable. Validation stays fail-closed (only enabled catalog entries are
-/// selectable); diagnostics additionally distinguish a disabled provider from a
-/// removed/renamed model or an unknown provider so the UI banner can name the
-/// exact stale choice instead of a generic message.
+/// Editing a route does not require the provider to be enabled at runtime.
+#[derive(serde::Serialize, Clone, Debug, PartialEq)]
+pub struct RoutingProvider {
+    pub name: String,
+    pub models: Vec<String>,
+    pub enabled: bool,
+}
+
 pub(crate) struct TargetCatalog {
     available: HashSet<String>,
-    /// Raw (name, models, enabled) entries in config order, including disabled
-    /// and duplicate-name providers that never enter the selectable set.
+    /// Keep excluded providers for diagnostics only (e.g. managed entries).
     raw: Vec<(String, Vec<String>, bool)>,
 }
 
@@ -44,8 +46,7 @@ fn bounded(value: &str) -> String {
 
 impl TargetCatalog {
     pub(crate) fn from_config(config: &Value) -> Self {
-        let enabled = providers(config);
-        let available = enabled
+        let available = routing_providers(config)
             .iter()
             .flat_map(|provider| {
                 provider
@@ -105,20 +106,12 @@ impl TargetCatalog {
         if matches.is_empty() {
             return format!("{head}: provider \"{}\" is not configured.", bounded(provider));
         }
-        // Prefer the entry providers() actually selected: the first enabled
-        // entry with non-empty models. A disabled duplicate shadowed by an
-        // enabled one must not be reported as "disabled — enable it".
+        // A disabled duplicate must not shadow the enabled provider's models.
         let entry = matches
             .iter()
             .copied()
             .find(|(_, models, enabled)| *enabled && !models.is_empty())
             .unwrap_or(matches[0]);
-        if !entry.2 {
-            return format!(
-                "{head}: provider \"{}\" is disabled. Enable it or pick another target.",
-                bounded(provider)
-            );
-        }
         if entry.1.iter().any(|candidate| candidate == model) {
             // Listed by the provider but absent from the selectable catalog
             // (e.g. a duplicate provider name shadowed by an earlier entry).
@@ -524,6 +517,17 @@ pub(crate) fn provider_list_key(config: &Value) -> &'static str {
 }
 
 pub(crate) fn providers(config: &Value) -> Vec<TrayProvider> {
+    routing_providers(config)
+        .into_iter()
+        .filter(|provider| provider.enabled)
+        .map(|provider| TrayProvider {
+            name: provider.name,
+            models: provider.models,
+        })
+        .collect()
+}
+
+pub(crate) fn routing_providers(config: &Value) -> Vec<RoutingProvider> {
     let mut result = Vec::new();
     let mut names = HashSet::new();
     if let Some(entries) = config
@@ -531,10 +535,11 @@ pub(crate) fn providers(config: &Value) -> Vec<TrayProvider> {
         .and_then(Value::as_array)
     {
         for entry in entries {
-            if !entry.is_object() || !matches!(entry.get("enabled"), None | Some(Value::Bool(true)))
-            {
-                continue;
-            }
+            let enabled = match entry.get("enabled") {
+                None => true,
+                Some(Value::Bool(enabled)) => *enabled,
+                _ => continue,
+            };
             let Some(name) = entry
                 .get("name")
                 .and_then(Value::as_str)
@@ -556,14 +561,17 @@ pub(crate) fn providers(config: &Value) -> Vec<TrayProvider> {
                 .filter(|model| !model.trim().is_empty() && seen.insert(*model))
                 .map(str::to_owned)
                 .collect();
-            if !models.is_empty() && names.insert(name) {
-                result.push(TrayProvider {
+            if !models.is_empty() && names.insert((name, enabled)) {
+                result.push(RoutingProvider {
                     name: name.into(),
                     models,
+                    enabled,
                 });
             }
         }
     }
+    // Preserve the tray's first eligible enabled entry when names collide.
+    result.retain(|p| p.enabled || !names.contains(&(p.name.as_str(), true)));
     result
 }
 
@@ -1083,6 +1091,36 @@ mod tests {
                 }
             ]
         );
+    }
+
+    #[test]
+    fn routing_providers_include_only_valid_disabled_models_without_changing_tray_choices() {
+        let mut cfg = json!({"providers": [
+            {"name":"beta", "enabled":false, "models":["three", "three", "", null]},
+            {"name":"beta", "enabled":false, "models":["shadowed"]},
+            {"name":"alpha", "enabled":false, "models":["old"]},
+            {"name":"alpha", "models":["one"]},
+            {"name":"bad", "enabled":"false", "models":["one"]},
+            {"name":"ccr", "ccr_managed":true, "enabled":false, "models":["one"]},
+            {"name":"bad,name", "enabled":false, "models":["one"]}
+        ]});
+        let routes = routing_providers(&cfg);
+        assert_eq!(json!(routes), json!([
+            {"name":"beta", "models":["three"], "enabled":false},
+            {"name":"alpha", "models":["one"], "enabled":true}
+        ]));
+        let tray = providers(&cfg);
+        assert_eq!(tray.len(), 1);
+        assert_eq!(tray[0].name, "alpha");
+        assert_eq!(tray[0].models, ["one"]);
+        let catalog = TargetCatalog::from_config(&cfg);
+        assert!(catalog.contains("beta,three"));
+        for invalid in ["beta,shadowed", "alpha,old", "bad,one", "ccr,one", "bad,name,one"] {
+            assert!(!catalog.contains(invalid), "{invalid}");
+        }
+        cfg["providers"][0]["enabled"] = json!(true);
+        assert_eq!(providers(&cfg)[0].name, "beta");
+        assert!(TargetCatalog::from_config(&cfg).contains("beta,three"));
     }
 
     #[test]

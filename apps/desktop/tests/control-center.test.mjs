@@ -82,7 +82,7 @@ test("routing: normalizeRoutingSnapshot whitelists fields and coerces shapes", (
     familyRouting: 1, fallbackEnabled: "yes", revision: "r9", junk: true,
   })
   assert.deepEqual(plain(s), {
-    providers: [{ name: "a", models: ["m1"] }],
+    providers: [{ name: "a", enabled: true, models: ["m1"] }],
     routes: [{ scope: "global", field: "default", target: "a,m1", fallback: ["x"] }],
     familyRouting: false, fallbackEnabled: false, revision: "r9",
   }, "only real booleans pass the projection")

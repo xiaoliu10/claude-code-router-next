@@ -116,7 +116,6 @@ test('projects interaction: routing-target diagnostics pass through, even with s
   // They must reach the banner verbatim and must NOT be classified as a
   // concurrency-stale error when the echoed name contains stale/revision/修改.
   const cases = [
-    'Routing choice "beta,three" is no longer available: provider "beta" is disabled. Enable it or pick another target.',
     'Routing choice "stale-provider,x" is no longer available: provider "stale-provider" is not configured.',
     'Routing choice "alpha,revision-2" is no longer available: provider "alpha" does not list model "revision-2" in its current models.',
     'Routing choice "alpha,修改版" is no longer available: provider "alpha" does not list model "修改版" in its current models.',
@@ -203,6 +202,47 @@ test('project refresh preserves an open model search and updates its matches', a
   assert.equal(h.doc.activeElement, search);
   assert.equal(search.value, 'ALPHA');
   assert.deepEqual(wrapper.querySelectorAll('.model-picker-option').map(n => n.textContent), ['alpha,three']);
+});
+
+test('project routes keep disabled providers in preview, custom targets and reordered fallbacks', async () => {
+  const state = fixture();
+  const beta = { name: 'beta', enabled: false, models: ['three', 'four'] };
+  state.providers.push(beta);
+  state.globalRouter.default = 'beta,three';
+  const { h } = await start({
+    projects_snapshot: () => structuredClone(state),
+    projects_save: ({ change }) => {
+      Object.assign(state.projects[0], { router: change.router, useGlobal: false, revision: 'a2' });
+      return structuredClone(state);
+    },
+  });
+  const hint = () => byLabel(h, '默认 目标').parentNode.querySelector('.route-disabled-hint');
+  assert.match(hint().textContent, /已禁用.*跳过/);
+  toggle(h, '使用全局路由', false);
+  function choose(label, value) {
+    const field = byLabel(h, label); field.click();
+    const option = field.parentNode.querySelectorAll('.model-picker-option').find(o => o.textContent.startsWith(value));
+    assert.match(option.textContent, /已禁用.*跳过/);
+    option.click();
+    assert.equal(field.value, value);
+  }
+  choose('默认 目标', 'beta,four');
+  choose('默认 添加回退', 'beta,three');
+  byLabel(h, '默认 添加回退').closest('.fallback-add').querySelector('button').click();
+  const first = () => h.id('projects-body').querySelector('.route');
+  first().querySelectorAll('.fallback-item')[1].querySelector('button').click();
+  assert.match(first().querySelector('.fallback-name').textContent, /beta,three.*已禁用.*跳过/);
+  button(h, '保存项目路由').click(); await flush();
+  const saved = h.calls.find(c => c.cmd === 'projects_save').args.change.router;
+  assert.equal(saved.default, 'beta,four');
+  assert.deepEqual(Array.from(saved.fallback.default), ['beta,three', 'alpha,two']);
+  assert.match(hint().textContent, /已禁用.*跳过/);
+  beta.enabled = true; state.projects[0].revision = 'a3';
+  h.id('projects-refresh').click(); await flush();
+  assert.equal(byLabel(h, '默认 目标').value, 'beta,four');
+  assert.ok(hint().hidden);
+  assert.equal(first().querySelector('.fallback-name').textContent, 'beta,three');
+  assert.equal(h.calls.filter(c => c.cmd === 'projects_save').length, 1);
 });
 
 test('projects interaction: fallback ordering, family thresholds and deletion confirmation', async () => {

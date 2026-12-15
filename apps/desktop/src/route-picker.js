@@ -2,26 +2,44 @@
 (function () {
   var sequence = 0;
   var refreshers = new WeakMap();
+  var warning = '供应商已禁用，运行时跳过';
+  function disabledTargets(providers) {
+    var targets = new Set();
+    providers.forEach(function (p) {
+      if (p.enabled === false) p.models.forEach(function (m) { targets.add(p.name + ',' + m); });
+    });
+    return targets;
+  }
+  function label(value, isDisabled) {
+    return isDisabled(value) ? value + '（' + warning + '）' : value;
+  }
+  function syncHint(field, isDisabled) {
+    var hint = field.parentNode.querySelector('.route-disabled-hint');
+    hint.textContent = isDisabled(field.value) ? warning : '';
+    hint.hidden = !hint.textContent;
+  }
   function refresh(root) {
     root.querySelectorAll('.model-picker').forEach(function (picker) {
       var update = refreshers.get(picker);
       if (update) update();
     });
   }
-  function mount(field, choices, commit) {
+  function mount(field, choices, commit, isDisabled) {
     var doc = document;
     function element(tag, cls) { var n = doc.createElement(tag); n.className = cls; return n; }
     var wrap = element('div', 'model-picker');
     wrap.appendChild(field);
+    wrap.appendChild(element('div', 'route-disabled-hint'));
+    syncHint(field, isDisabled);
     if (field.disabled) return wrap;
-    var label = field.getAttribute('aria-label') || '供应商和模型';
+    var fieldLabel = field.getAttribute('aria-label') || '供应商和模型';
     var panel = element('div', 'model-picker-panel');
     var search = element('input', 'route-input');
     var list = element('div', 'model-picker-list');
     var listId = 'route-model-options-' + (++sequence);
     list.id = listId;
     list.setAttribute('role', 'listbox');
-    list.setAttribute('aria-label', label);
+    list.setAttribute('aria-label', fieldLabel);
     search.type = 'search'; search.placeholder = '搜索供应商或模型';
     search.setAttribute('role', 'combobox');
     search.setAttribute('aria-label', search.placeholder);
@@ -47,6 +65,7 @@
       if (value && !choices().includes(value)) { render(); return; }
       close(true);
       field.value = value;
+      syncHint(field, isDisabled);
       commit(value);
     }
     function highlight(index) {
@@ -67,7 +86,7 @@
         var item = element('div', 'model-picker-option');
         item.id = listId + '-' + index;
         item.setAttribute('role', 'option');
-        item.textContent = value || '清除选择';
+        item.textContent = value ? label(value, isDisabled) : '清除选择';
         item.addEventListener('mousedown', function (e) { e.preventDefault(); });
         item.addEventListener('click', function () { choose(value); });
         list.appendChild(item);
@@ -77,6 +96,7 @@
       highlight(current >= 0 ? current : (matches.length ? 0 : -1));
     }
     refreshers.set(wrap, function () {
+      syncHint(field, isDisabled);
       if (panel.hidden) return;
       var previous = matches[active];
       render();
@@ -114,5 +134,7 @@
     wrap.addEventListener('focusout', function (e) { if (!e.relatedTarget || !wrap.contains(e.relatedTarget)) close(false); });
     return wrap;
   }
-  globalThis.RouteModelPicker = { mount: mount, refresh: refresh };
+  globalThis.RouteModelPicker = {
+    mount: mount, refresh: refresh, disabledTargets: disabledTargets, label: label, syncHint: syncHint,
+  };
 })();
