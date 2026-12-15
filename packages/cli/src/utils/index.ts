@@ -142,7 +142,15 @@ export const readConfigFile = async () => {
 // must never mutate the user's configuration just to find the service port.
 export const readConfigFileSafe = async (jsonPath: string = CONFIG_FILE) => {
   const raw = await fs.readFile(jsonPath, "utf-8");
-  const parsed = JSON5.parse(raw);
+  let parsed: unknown;
+  try {
+    parsed = JSON5.parse(raw);
+  } catch (cause) {
+    throw Object.assign(new Error("Failed to parse config file"), {
+      code: "CCR_CONFIG_INVALID",
+      cause,
+    });
+  }
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error("config root is not an object");
   }

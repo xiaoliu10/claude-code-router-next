@@ -68,10 +68,10 @@ function createFixture(port: number): { dir: string; home: string; configFile: s
 
 // Async spawn: the mock gateway lives in this process, so spawnSync would
 // block its event loop and make every health probe fail spuriously.
-function runUi(fixture: ReturnType<typeof createFixture>): Promise<{ status: number; stdout: string; stderr: string }> {
+function runUi(fixture: ReturnType<typeof createFixture>, overrides: NodeJS.ProcessEnv = {}): Promise<{ status: number; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [cliJs, "ui"], {
-      env: prodLikeEnv(fixture.home, fixture.bin),
+      env: { ...prodLikeEnv(fixture.home, fixture.bin), SERVICE_PORT: "", ...overrides },
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "", stderr = "";
@@ -100,6 +100,32 @@ describe.skipIf(process.platform === "win32")("ccr ui preserves existing configu
     expect(readFileSync(f.configFile, "utf8")).toBe(f.original);
     expect(existsSync(join(f.home, ".claude-code-router.pid"))).toBe(false);
     expect(readFileSync(f.opened, "utf8")).toContain(`http://127.0.0.1:${port}/ui/`);
+  }, 25_000);
+
+  it("uses SERVICE_PORT when it overrides the config port", async () => {
+    expect(existsSync(cliJs)).toBe(true);
+    const server = createServer((req, res) => {
+      if (req.url === "/health") { res.writeHead(200, { "content-type": "application/json" }); res.end('{"status":"ok"}'); return; }
+      res.writeHead(404); res.end();
+    });
+    const port = await listen(server);
+    closers.push(() => new Promise<void>(resolve => server.close(() => resolve())));
+    const f = createFixture(port + 1);
+    const res = await runUi(f, { SERVICE_PORT: String(port) });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain(`Opening UI at http://127.0.0.1:${port + 1}/ui/`);
+    expect(readFileSync(f.configFile, "utf8")).toBe(f.original);
+  }, 25_000);
+
+  it("fails closed on malformed config without starting or rewriting it", async () => {
+    expect(existsSync(cliJs)).toBe(true);
+    const f = createFixture(3456);
+    const malformed = "{ this is not valid JSON5";
+    writeFileSync(f.configFile, malformed);
+    const res = await runUi(f);
+    expect(res.status).toBe(1);
+    expect(readFileSync(f.configFile, "utf8")).toBe(malformed);
+    expect(existsSync(join(f.home, "config-history"))).toBe(false);
   }, 25_000);
 
   it("reports an unhealthy port and leaves the existing config byte-identical", async () => {

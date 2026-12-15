@@ -92,12 +92,28 @@ Examples:
   ccr ui
 `;
 
+async function getServiceProbePort(): Promise<number> {
+  // Match createCcrServer(): SERVICE_PORT overrides the effective config
+  // port. A malformed override is not silently ignored by the runtime, so
+  // reject it here instead of probing a different listener.
+  if (process.env.SERVICE_PORT) {
+    const envPort = Number(process.env.SERVICE_PORT);
+    if (!Number.isInteger(envPort) || envPort < 1 || envPort > 65535) {
+      throw new Error("SERVICE_PORT must be an integer between 1 and 65535");
+    }
+    return envPort;
+  }
+  const config = await readConfigFileSafe();
+  const configPort = config.PORT == null ? 3456 : Number(config.PORT);
+  if (!Number.isInteger(configPort) || configPort < 1 || configPort > 65535) {
+    throw new Error("PORT must be an integer between 1 and 65535");
+  }
+  return configPort;
+}
+
 async function isServiceHealthy(timeoutMs = 1500): Promise<boolean> {
+  const port = await getServiceProbePort();
   try {
-    // Read without the bootstrap auto-create side effect: a probe must never
-    // materialize or replace config.json.
-    const config = await readConfigFileSafe();
-    const port = Number(config.PORT) || 3456;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -333,6 +349,7 @@ async function main() {
       break;
     case "code":
       if (!(await isServiceHealthy())) {
+        if (await isServiceHealthy()) break;
         console.log("Service not running, starting service...");
         const cliPath = join(__dirname, "cli.js");
         const startProcess = spawn("node", [cliPath, "start"], {
@@ -363,7 +380,14 @@ async function main() {
       // A Desktop-owned or watchdog-started gateway may be healthy without a
       // matching PID file. Probe HTTP first: never spawn a duplicate starter
       // and NEVER rewrite an existing configuration because startup timed out.
+      try {
+        await getServiceProbePort();
+      } catch (error: any) {
+        console.error(`Cannot safely probe CCR service: ${error.message}`);
+        process.exit(1);
+      }
       if (!(await isServiceHealthy())) {
+        if (await isServiceHealthy()) break;
         console.log("Service not running, starting service...");
         const cliPath = join(__dirname, "cli.js");
         const startProcess = spawn("node", [cliPath, "start"], {
@@ -386,8 +410,11 @@ async function main() {
         }
       }
 
-      // Get service info and open UI
+      // Get service info and open UI using the same effective port as the
+      // health probe, including SERVICE_PORT overrides.
       const serviceInfo = await getServiceInfo();
+      const probePort = await getServiceProbePort();
+      serviceInfo.endpoint = `http://127.0.0.1:${probePort}`;
 
       // Add temporary API key as URL parameter if successfully generated
       const uiUrl = `${serviceInfo.endpoint}/ui/`;
