@@ -55,6 +55,12 @@ test('plugins: lazy mounted tab and advertised actions use manifest ID with expl
   assert.equal(cards(h)[0].querySelector('img'), null);
   assert.match(cards(h)[1].textContent, /Local.*未加载.*连接状态：未知/);
   assert.match(cards(h)[2].textContent, /Kiro.*已加载.*连接状态：未连接.*没有可在桌面使用/);
+  const kiro = cards(h)[2].querySelector('.plugins-connection');
+  assert.equal(kiro.textContent, '连接状态：未连接');
+  assert.equal(kiro.getAttribute('data-state'), 'disconnected');
+  assert.equal(cards(h)[2].querySelector('.plugins-models'), null);
+  assert.equal(cards(h)[2].querySelector('.plugins-count'), null);
+  assert.equal(cards(h)[1].querySelector('.plugins-count'), null);
   assert.match(h.id('plugins-advanced').textContent, /站点和账号管理.*请使用主窗口/);
   assert.deepEqual(buttons(h).map(node => node.textContent), ['同步模型', '刷新用量', '断开连接']);
   const disconnect = button(h, '断开连接 Codex <img src=x>');
@@ -82,13 +88,16 @@ test('plugins: lazy mounted tab and advertised actions use manifest ID with expl
 
 test('plugins: confirmed disconnect refreshes the connection indicator while the plugin stays loaded', async () => {
   const data = inventory();
+  data.plugins[0].models = ['before-disconnect'];
   const h = harness({ plugin_inventory: () => data, plugin_action: () => {
     data.plugins[0].connectionState = 'disconnected';
     return { success: true };
   } });
   await open(h);
   assert.match(cards(h)[0].textContent, /连接状态：已连接/);
+  assert.match(cards(h)[0].textContent, /before-disconnect/);
   confirm(h, '断开连接', 'Codex <img src=x>'); await flush();
+  assert.doesNotMatch(cards(h)[0].textContent, /before-disconnect|可见模型/);
   assert.match(cards(h)[0].textContent, /已加载版本：1\.0\.0.*连接状态：未连接/);
 });
 
@@ -262,4 +271,101 @@ test('plugins: sync and usage invoke only the selected operation, and stale read
   ]);
   assert.match(h.id('plugins-feedback').textContent, /同步模型完成/);
   assert.deepEqual(serviceCalls(h), []);
+});
+
+const summaryRow = (id, extra = {}) => ({ id, name: id, version: '1.0.0', loaded: true, actions: [], connectionState: 'connected', models: ['one', 'two'], ...extra });
+const connection = (card) => card.querySelector('.plugins-connection');
+
+test('plugins: subscription summary shows a prominent state, visible model count and the model list', async () => {
+  const rows = [
+    summaryRow('codex', { name: 'Codex', models: ['gpt-5', 'gpt-5', ' gpt-5-codex ', '', 7, null] }),
+    summaryRow('gemini-agy-acp', { connectionState: 'awaitingFirstRequest', models: [] }),
+    summaryRow('kiro', { connectionState: 'cooling', models: ['claude-x'], modelsPartial: true }),
+  ];
+  const h = harness({ plugin_inventory: () => ({ plugins: rows }) });
+  await open(h);
+  const [codex, agy, kiro] = cards(h);
+  const state = connection(codex);
+  assert.equal(state.tagName, 'STRONG');
+  assert.equal(state.textContent, '连接状态：已连接');
+  assert.equal(state.getAttribute('data-state'), 'connected');
+  assert.equal(codex.querySelector('.plugins-count').textContent, '可见模型 2 个');
+  const models = codex.querySelector('.plugins-models');
+  assert.deepEqual([...models.children].map(node => node.textContent), ['gpt-5', 'gpt-5-codex']);
+  assert.equal(models.getAttribute('aria-label'), 'Codex 可见模型');
+  assert.equal(models.tabIndex, 0);
+  assert.equal(state.parentNode.className, 'plugins-summary');
+  assert.equal(connection(agy).textContent, '连接状态：已启用，等待首个请求');
+  assert.equal(agy.querySelector('.plugins-models'), null);
+  assert.equal(agy.querySelector('.plugins-count').textContent, '可见模型 0 个');
+  assert.equal(connection(kiro).textContent, '连接状态：限流冷却中');
+  assert.equal(kiro.querySelector('.plugins-count').textContent, '可见模型 1 个（部分结果）');
+  assert.doesNotMatch(h.id('panel-plugins').textContent, /连接状态：未知/);
+});
+
+test('plugins: stale or unavailable catalogs never masquerade as empty lists', async () => {
+  const rows = [
+    summaryRow('codex', { connectionState: 'error', raw: 'private' }),
+    summaryRow('grok', { connectionState: 'expired' }),
+    summaryRow('gemini-agy-acp', { connectionState: 'disabled' }),
+    summaryRow('kiro', { models: undefined }),
+    summaryRow('cursor', { models: { id: 'private' } }),
+    summaryRow('qoder', { loaded: false }),
+  ];
+  const h = harness({ plugin_inventory: () => ({ plugins: rows }) });
+  await open(h);
+  assert.deepEqual(cards(h).map(card => connection(card).getAttribute('data-state')),
+    ['error', 'expired', 'disabled', 'connected', 'connected', 'unknown']);
+  assert.match(cards(h)[0].textContent, /连接异常/);
+  assert.match(cards(h)[1].textContent, /登录已过期/);
+  assert.match(cards(h)[2].textContent, /未启用/);
+  assert.match(cards(h)[3].textContent, /模型列表暂不可用/);
+  assert.match(cards(h)[4].textContent, /模型列表暂不可用/);
+  assert.match(cards(h)[5].textContent, /未加载/);
+  assert.doesNotMatch(h.id('plugins-list').textContent, /private|可见模型|one|two/);
+});
+
+test('plugins: sync replaces visible models and renders catalog text without markup', async () => {
+  const plugin = summaryRow('codex', { actions: ['sync'] });
+  const h = harness({ plugin_inventory: () => ({ plugins: [plugin] }), plugin_action: () => {
+    plugin.models = ['<img src=x>'];
+    return { success: true };
+  } });
+  await open(h);
+  assert.match(cards(h)[0].textContent, /可见模型 2 个/);
+  button(h, '同步模型 codex').click(); await flush();
+  assert.match(cards(h)[0].textContent, /可见模型 1 个.*<img src=x>/);
+  assert.equal(cards(h)[0].querySelector('img'), null);
+  assert.doesNotMatch(cards(h)[0].textContent, /one|two/);
+});
+
+test('plugins: WorkBuddy is labelled as configuration only and never as a verified connection', async () => {
+  const h = harness({ plugin_inventory: () => ({ plugins: [
+    summaryRow('workbuddy', { name: 'WorkBuddy', actions: ['sync', 'usage'], connectionState: 'configured', models: ['cn', 'intl'] }),
+    summaryRow('third', { name: 'Third', connectionState: 'private-state', models: ['never-shown'] }),
+  ] }) });
+  await open(h);
+  const [workbuddy, third] = cards(h);
+  assert.equal(connection(workbuddy).textContent, '订阅配置：已配置（未验证登录）');
+  assert.equal(workbuddy.querySelector('.plugins-count').textContent, '可见模型 2 个');
+  assert.deepEqual([...workbuddy.querySelector('.plugins-models').children].map(node => node.textContent), ['cn', 'intl']);
+  // Unknown or third-party state values are shown as unknown and carry no catalog.
+  assert.equal(connection(third).textContent, '连接状态：未知');
+  assert.equal(third.querySelector('.plugins-models'), null);
+  assert.doesNotMatch(h.id('panel-plugins').textContent, /private-state|never-shown/);
+  // The config-only read does not change the existing buttons.
+  assert.deepEqual(buttons(h).map(node => node.textContent), ['同步模型', '刷新用量']);
+  button(h, '刷新用量 WorkBuddy').click(); await flush();
+  assert.deepEqual(pluginCalls(h), [['plugin_action', { id: 'workbuddy', action: 'usage' }]]);
+});
+
+test('plugins: WorkBuddy distinguishes missing configuration from unverifiable login', async () => {
+  const row = summaryRow('workbuddy', { connectionState: 'unconfigured' });
+  const h = harness({ plugin_inventory: () => ({ plugins: [row] }) });
+  await open(h);
+  assert.equal(connection(cards(h)[0]).textContent, '订阅配置：未配置');
+  row.connectionState = 'connected';
+  h.id('plugins-refresh').click(); await flush();
+  assert.equal(connection(cards(h)[0]).textContent, '订阅配置：未知');
+  assert.doesNotMatch(cards(h)[0].textContent, /已连接|可见模型|one|two/);
 });
