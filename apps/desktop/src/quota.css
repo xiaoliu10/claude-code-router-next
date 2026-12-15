@@ -102,6 +102,10 @@ body {
 .meter::-moz-progress-bar { background: var(--meter-fill); border-radius: 999px; }
 .meter[data-level="high"]::-webkit-progress-value { background: var(--danger); }
 .meter[data-level="high"]::-moz-progress-bar { background: var(--danger); }
+/* Yuan balance: bar shows remaining/50, colour follows the <10 / <50 / >=50 rule. */
+.window [data-level="balance-low"] { --meter-fill: var(--meter-balance-low); color: #dc2626; }
+.window [data-level="balance-warn"] { --meter-fill: var(--meter-balance-warn); color: #d97706; }
+.window [data-level="balance-ok"] { --meter-fill: var(--meter-balance-ok); color: #059669; }
 .window-meta { margin-top: 3px; font-size: 11px; color: var(--text-3); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 
 

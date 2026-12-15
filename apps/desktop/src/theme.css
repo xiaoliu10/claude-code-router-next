@@ -26,6 +26,10 @@
   --danger-bg: #fef2f2;
   --danger-border: #fecaca;
   --meter-fill: #2563eb;
+  /* Balance meter (typed CNY balance): same red/amber/green shades as ProviderList. */
+  --meter-balance-low: #ef4444;
+  --meter-balance-warn: #fbbf24;
+  --meter-balance-ok: #34d399;
   --chart: #60a5fa;
   --chart-hover: #3b82f6;
   --meter-track: oklch(0.92 0.03 260);
