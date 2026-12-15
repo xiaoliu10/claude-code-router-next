@@ -15,7 +15,7 @@ process.env.CCR_CONFIG_DIR = tempHome;
 process.env.HOME = tempHome;
 process.env.USERPROFILE = tempHome;
 
-const { append, query, querySummary } = await import("../ccr/usage-store");
+const { append, query, queryPage, querySummary } = await import("../ccr/usage-store");
 
 type AppendInput = Parameters<typeof append>[0];
 
@@ -190,6 +190,13 @@ describe("SQL usage summary", () => {
     expect(empty.byClient).toEqual({});
   });
 
+
+  it("queryPage skips the summary aggregate", () => {
+    const page = queryPage({ provider: "providerA" });
+    expect("summary" in page).toBe(false);
+    expect(page.total).toBeGreaterThan(0);
+  });
+
   it("combines paged records with the SQL summary in query()", () => {
     const result = query({ provider: "providerA", page: 1, pageSize: 2 });
     expect(result.total).toBe(3);
@@ -343,5 +350,11 @@ describe("inclusive input SQL aggregation", () => {
     const { records, summary } = query({ provider });
     expect(records.find(row => row.id === "zero-effective")?.effectiveInputTokens).toBe(0);
     expect(summary.totalEffectiveInputTokens).toBe(0);
+  });
+
+  it("queryPage skips the summary aggregate", () => {
+    const page = queryPage({ provider: "providerA" });
+    expect("summary" in page).toBe(false);
+    expect(page.total).toBeGreaterThan(0);
   });
 });

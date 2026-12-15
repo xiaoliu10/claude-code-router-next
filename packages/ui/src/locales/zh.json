@@ -598,7 +598,12 @@
     "client_opencode": "opencode",
     "client_api": "API",
     "client_unknown": "其他",
-    "total_tokens_partial": "总 Token（部分）"
+    "total_tokens_partial": "总 Token（部分）",
+    "total_input_tokens_partial": "输入（未命中）（部分）",
+    "total_output_tokens_partial": "输出（部分）",
+    "cache_read_partial": "缓存命中（部分）",
+    "cache_creation_partial": "缓存创建（部分）",
+    "partial_full_note": "带 * 的数字基于 {{count}}/{{total}} 次口径可确认的成功请求；全部成功请求的缓存读为 {{cacheRead}}。"
   },
   "geminiOauth": {
     "title": "Gemini（Antigravity）订阅账号",
