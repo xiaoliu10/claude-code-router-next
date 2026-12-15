@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import Server from "../server";
 import { registerAdminRoutes } from "../ccr/admin-routes";
+import { registerApiRoutes } from "../api/routes";
 
 /**
  * /v1/models used to render the register-time config SNAPSHOT: after a

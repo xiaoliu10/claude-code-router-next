@@ -109,7 +109,7 @@ function listAvailableModels(config: any) {
  * uses, so the list can never lag the router.
  */
 function listAvailableModelsLive(server: any) {
-  return listAvailableModels(server.configService?.getAll?.() ?? server.config);
+  return listAvailableModels(server.configService.getAll());
 }
 
 interface ProviderQuotaUsage {
