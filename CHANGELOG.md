@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [2.3.2460] - 2026-12-15
+
+### English
+
+- Codex plugin 1.0.19 places the synced template first in the developer messages for GPT-6.x models with an explicit minor version of 2 or higher. This makes the template eligible for prefix caching. Distinct client instructions survive even if the first line matches. Cache savings have not been measured on live subscriptions. (PR #269)
+- Both Messages and Responses use the applied template when deriving a cache key. Nonblank client-supplied keys pass through unchanged. Requests without a synced template and models outside this range retain the previous layout.
+- Update the Codex plugin separately and restart CCR when convenient to load it. CCR Desktop remains at 0.1.21.
+
+### 中文
+
+- Codex 插件 1.0.19 对明确标注次版本且次版本至少为 2 的 GPT-6.x 模型，将已同步的模板放在首条 developer 消息中，使其有机会命中前缀缓存。即使首行相同，正文不同的客户端指令也会保留。真实订阅的缓存收益尚未实测。（PR #269）
+- Messages 和 Responses 两个入口在派生缓存键时都使用实际应用的模板。客户端提供的非空白缓存键会原样透传。未同步模板的请求和范围外的模型沿用原有布局。
+- 请单独更新 Codex 插件，方便时重启 CCR 加载新版。CCR Desktop 保持 0.1.21。
+
 ## [2.3.2459] - 2026-12-14
 
 ### English

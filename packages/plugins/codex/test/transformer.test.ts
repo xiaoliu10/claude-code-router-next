@@ -83,6 +83,52 @@ describe("CodexTransformer — request phase", () => {
     expect(out.body.input[0].content[0].text).toBe("client");
   });
 
+  it("uses the leading layout for a GPT-6.2+ model, keyed on the SAME slug that looked the template up", async () => {
+    // The gate must consume the request's model verbatim. A stub that only
+    // knows one slug proves both calls see the same value: if the gate were
+    // fed a re-parsed or defaulted slug the layout would silently fall back.
+    const asked: string[] = [];
+    const service = stubService({ getModelInstructions: (m) => { asked.push(m); return m === "gpt-6.3-astra" ? "You are Codex." : undefined; } });
+    const t = new CodexTransformer({ service });
+    const out = await t.transformRequestIn({
+      model: "gpt-6.3-astra", instructions: "client", input: [{ type: "message", role: "user", content: [] }],
+    } as any, undefined, {} as any);
+    expect(asked).toEqual(["gpt-6.3-astra"]);
+    expect(out.body).not.toHaveProperty("instructions");
+    expect(out.body.input[0]).toMatchObject({ role: "developer" });
+    expect(out.body.input[0].content[0].text).toBe("You are Codex.");
+    expect(out.body.input[1].content[0].text).toBe("client");
+    expect(out.body.input[2].role).toBe("user");
+  });
+
+  it("keeps the legacy layout through the transformer for a model outside the gate", async () => {
+    const service = stubService({ getModelInstructions: (m) => (m === "gpt-6.1-sol" ? "You are Codex." : undefined) });
+    const t = new CodexTransformer({ service });
+    const out = await t.transformRequestIn({
+      model: "gpt-6.1-sol", instructions: "client", input: [{ type: "message", role: "user", content: [] }],
+    } as any, undefined, {} as any);
+    expect(out.body.instructions).toBe("You are Codex.");
+    expect(out.body.input[0].content[0].text).toBe("client");
+  });
+
+  it("keeps a stable session key across turns in the leading layout, with a synced template and without one", async () => {
+    const ctx = { req: { clientContext: { stableSessionId: "sess-1" } } } as any;
+    for (const template of ["You are Codex.", undefined]) {
+      const t = new CodexTransformer({ service: stubService({ getModelInstructions: () => template }) });
+      const turn = (instructions: string, history: any[]) => t.transformRequestIn({
+        model: "gpt-6.3-astra", instructions, input: history,
+      } as any, undefined, ctx);
+      const a = await turn("client t1", [{ type: "message", role: "user", content: [{ type: "input_text", text: "q" }] }]);
+      const b = await turn("client t2", [
+        { type: "message", role: "user", content: [{ type: "input_text", text: "q" }] },
+        { type: "message", role: "assistant", content: [{ type: "output_text", text: "r" }] },
+        { type: "message", role: "user", content: [{ type: "input_text", text: "q2" }] },
+      ]);
+      expect(b.body.prompt_cache_key).toBe(a.body.prompt_cache_key);
+      expect(a.body.prompt_cache_key).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    }
+  });
+
   it("survives a throwing getModelInstructions (cache read must not fail the request)", async () => {
     const service = stubService({ getModelInstructions: () => { throw new Error("boom"); } });
     const t = new CodexTransformer({ service });
