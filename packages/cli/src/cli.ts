@@ -104,11 +104,11 @@ async function getServiceProbePort(): Promise<number> {
     return envPort;
   }
   const config = await readConfigFileSafe();
-  const configPort = config.PORT == null ? 3456 : Number(config.PORT);
-  if (!Number.isInteger(configPort) || configPort < 1 || configPort > 65535) {
+  const configuredPort = config.PORT == null ? 3456 : Number(config.PORT);
+  if (!Number.isInteger(configuredPort) || configuredPort < 1 || configuredPort > 65535) {
     throw new Error("PORT must be an integer between 1 and 65535");
   }
-  return configPort;
+  return Number(process.env.PORT) || configuredPort;
 }
 
 async function isServiceHealthy(timeoutMs = 1500): Promise<boolean> {

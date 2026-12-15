@@ -113,7 +113,8 @@ describe.skipIf(process.platform === "win32")("ccr ui preserves existing configu
     const f = createFixture(port + 1);
     const res = await runUi(f, { SERVICE_PORT: String(port) });
     expect(res.status, res.stderr).toBe(0);
-    expect(res.stdout).toContain(`Opening UI at http://127.0.0.1:${port + 1}/ui/`);
+    // Both the health probe and UI URL use the same effective listener.
+    expect(res.stdout).toContain(`Opening UI at http://127.0.0.1:${port}/ui/`);
     expect(readFileSync(f.configFile, "utf8")).toBe(f.original);
   }, 25_000);
 
