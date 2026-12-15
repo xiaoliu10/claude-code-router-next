@@ -1102,6 +1102,7 @@
       model: toStr(o.model) || '—',
       originalModel: toStr(o.originalModel),
       upstreamModel: toStr(o.upstreamModel),
+      modelFamily: toStr(o.modelFamily),
       clientType: toStr(o.clientType),
       scenarioType: toStr(o.scenarioType) || 'default',
       inputTokens: toNum(o.inputTokens),
@@ -1127,9 +1128,10 @@
       records: Array.isArray(s.records) ? s.records.map(normalizeRecord) : [],
     };
   }
-  // Route column shows the routing chain originalModel → model → upstreamModel;
+  // Model column shows the routing chain originalModel → model → upstreamModel;
   // adjacent identical legs collapse so an unchanged route doesn't read as a
-  // "m → m" hop (mirrors the Web usage table).
+  // "m → m" hop (mirrors the Web usage table). The route column shows the
+  // family/scenario tag only.
   function modelChain(r) {
     var o = r && typeof r === 'object' ? r : {};
     var model = toStr(o.model) || '—';
@@ -1542,9 +1544,9 @@
     var RECORD_PROVIDERS = ['alpha.example.com', 'beta.example.com'];
     var RECORD_CLIENTS = ['claude-code', 'codex', 'pi'];
     var RECORD_CHAINS = [
-      { original: null, model: 'claude-sonnet-4-5', upstream: null },
-      { original: 'claude-opus-4-5', model: 'glm-5', upstream: 'glm-5-air' },
-      { original: 'gpt-5-codex', model: 'gpt-5-codex', upstream: null },
+      { original: null, model: 'claude-sonnet-4-5', upstream: null, family: 'sonnet' },
+      { original: 'claude-opus-4-5', model: 'glm-5', upstream: 'glm-5-air', family: 'opus' },
+      { original: 'gpt-5-codex', model: 'gpt-5-codex', upstream: null, family: null },
     ];
     var RECORD_COUNTS = { today: 45, '7d': 132, '30d': 260, all: 320 };
     function previewRecords() {
@@ -1567,6 +1569,7 @@
           model: chain.model,
           originalModel: chain.original,
           upstreamModel: chain.upstream,
+          modelFamily: chain.family,
           clientType: RECORD_CLIENTS[i % RECORD_CLIENTS.length],
           scenarioType: i % 4 === 0 ? 'background' : 'default',
           inputTokens: 1200 + (i % 7) * 350,
@@ -3544,7 +3547,7 @@
       var t = new Date(s);
       return Number.isNaN(t.getTime()) ? s : formatClock(t.getTime());
     }
-    var RECORD_HEADERS = ['时间', '提供方', '路由', '客户端', '输入（未命中）', '输出', '缓存读', '缓存写', '耗时', 'TTFT', '速度', '状态'];
+    var RECORD_HEADERS = ['时间', '提供方', '模型', '路由', '客户端', '输入（未命中）', '输出', '缓存读', '缓存写', '耗时', 'TTFT', '速度', '状态'];
     function recordsTokenCell(value) {
       return {
         text: value == null ? '—' : formatCompact(value),
@@ -3561,7 +3564,7 @@
       var thead = el('thead');
       var hr = el('tr');
       RECORD_HEADERS.forEach(function (h, i) {
-        var th = el('th', i >= 4 && i <= 10 ? 'num' : null, h);
+        var th = el('th', i >= 5 && i <= 11 ? 'num' : null, h);
         th.setAttribute('scope', 'col');
         hr.appendChild(th);
       });
@@ -3575,10 +3578,17 @@
         if (r.timestamp) timeTd.title = r.timestamp;
         tr.appendChild(timeTd);
         tr.appendChild(el('td', null, r.provider));
+        // Mirrors the Web usage table: the model column carries the routing
+        // chain (request → routed → upstream), the route column carries the
+        // family/scenario tag only.
         var chain = modelChain(r);
         var modelTd = el('td', 'cell-route', chain);
         modelTd.title = chain;
         tr.appendChild(modelTd);
+        var routeTag = r.modelFamily
+          ? r.modelFamily + '/' + (r.scenarioType || 'default')
+          : (r.scenarioType || 'default');
+        tr.appendChild(el('td', null, routeTag));
         tr.appendChild(el('td', null, clientLabel(r.clientType)));
         tr.appendChild(recordsNumCell(recordsTokenCell(cacheMissInputTokens(r))));
         tr.appendChild(recordsNumCell(recordsTokenCell(r.outputTokens)));

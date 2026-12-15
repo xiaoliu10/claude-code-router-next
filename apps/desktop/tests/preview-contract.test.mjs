@@ -34,7 +34,7 @@ const USAGE_KEYS = [
 const USAGE_ROW_KEYS = ["name", "requests", "inputTokens", "effectiveInputTokens", "outputTokens"]
 const RECORDS_PAGE_KEYS = ["period", "page", "pageSize", "total", "records"]
 const RECORD_KEYS = [
-  "timestamp", "provider", "model", "originalModel", "upstreamModel",
+  "timestamp", "provider", "model", "originalModel", "upstreamModel", "modelFamily",
   "clientType", "scenarioType", "inputTokens", "effectiveInputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens",
   "ttftMs", "tokensPerSecond", "durationMs", "status", "usageEstimated", "errorMessage",
 ]
@@ -163,6 +163,10 @@ test("preview: usage_records paginates with cross-page totals, error and estimat
   for (const banned of RECORDS_BANNED) assert.equal(s.includes(banned), false, `${banned} must never cross IPC`)
   assert.ok(first.records.some((r) => r.status === "error" && r.errorMessage), "an error record is present")
   assert.ok(first.records.some((r) => r.usageEstimated), "an estimated record is present")
+  // Route column sync: preview records carry modelFamily (with a null case so
+  // the legacy fallback stays visible), matching the web family/scenario tag.
+  assert.ok(first.records.some((r) => r.modelFamily === null), "a legacy no-family record is present")
+  assert.ok(first.records.some((r) => typeof r.modelFamily === "string" && r.modelFamily), "a family-tagged record is present")
 
   const second = await previewCall(invoke, "usage_records", { period: "today", page: 2, pageSize: 20 })
   assert.equal(second.page, 2)

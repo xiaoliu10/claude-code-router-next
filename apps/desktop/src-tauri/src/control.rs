@@ -183,8 +183,8 @@ pub struct UsageRecordsPage {
     pub records: Vec<UsageRecordView>,
 }
 
-/// Whitelisted record fields only: responseBody, sessionId, stream, id,
-/// modelFamily, and any key/config field are never projected across IPC.
+/// Whitelisted record fields only: responseBody, sessionId, stream, id, and
+/// any key/config field are never projected across IPC.
 #[derive(Serialize, Clone, PartialEq, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageRecordView {
@@ -193,6 +193,7 @@ pub struct UsageRecordView {
     pub model: String,
     pub original_model: Option<String>,
     pub upstream_model: Option<String>,
+    pub model_family: Option<String>,
     pub client_type: Option<String>,
     pub scenario_type: String,
     pub input_tokens: u64,
@@ -1513,6 +1514,7 @@ fn usage_record_view(entry: &Value) -> Option<UsageRecordView> {
         model: projected_text(entry.get("model")).unwrap_or_default(),
         original_model: projected_text(entry.get("originalModel")),
         upstream_model: projected_text(entry.get("upstreamModel")),
+        model_family: projected_text(entry.get("modelFamily")),
         client_type: projected_text(entry.get("clientType")),
         scenario_type: projected_text(entry.get("scenarioType")).unwrap_or_default(),
         input_tokens: counter(entry, "inputTokens"),
@@ -2985,6 +2987,7 @@ mod tests {
         assert_eq!(full.upstream_model.as_deref(), Some("claude-opus-4-5"));
         assert_eq!(full.client_type.as_deref(), Some("claude-code"));
         assert_eq!(full.scenario_type, "think");
+        assert_eq!(full.model_family.as_deref(), Some("opus"));
         assert_eq!(full.input_tokens, 100);
         assert_eq!(full.effective_input_tokens, Some(170));
         assert_eq!(full.output_tokens, 200);
@@ -3018,7 +3021,6 @@ mod tests {
             "\"sessionId\"",
             "\"stream\"",
             "row-1",
-            "modelFamily",
             "responseBody",
             "summary",
             "APIKEY",
