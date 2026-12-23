@@ -430,6 +430,16 @@ export class AnthropicTransformer implements Transformer {
     response: Response,
     context?: TransformerContext
   ): Promise<Response> {
+    // Per-attempt invariant, cleared BEFORE the passthrough branch below: a
+    // retry or fallback spread reuses this request object, and the attempt that
+    // follows may take the other branch. A previous attempt's error frame must
+    // not decide the new attempt's verdict — that would book a request the
+    // retry actually completed as a truncated failure.
+    if (context?.req) {
+      context.req.sseError = undefined;
+      context.req.sseErrorAfterCleanFinish = false;
+      context.req.inputUsageSynthesized = false;
+    }
     if (context?.req?.isTargetAnthropic) {
       return response;
     }
@@ -540,14 +550,31 @@ export class AnthropicTransformer implements Transformer {
         let hasStarted = false;
         let hasTextContentStarted = false;
         let hasFinished = false;
+        // Whether the UPSTREAM signalled a terminal finish on its own (a real
+        // finish_reason or an explicit [DONE]), and whether an error frame was
+        // forwarded. Together they separate two shapes that used to be
+        // indistinguishable: a late error frame riding in after a completed turn
+        // (noise — the client got the whole answer) versus an error frame that
+        // ENDED the stream (the answer was truncated).
+        let cleanFinishSeen = false;
+        // Set when an error frame arrives with no prior clean terminal signal.
+        // Sticky: a relay that always closes its SSE with [DONE] (or emits a
+        // finish_reason after the failure) must not upgrade a truncated turn
+        // back to "completed" — the error, not the closure, ended the answer.
+        let errorTruncates = false;
+        // Whether an `event: error` frame was already handed to the client. The
+        // terminal finish_reason path must forward one too, but only once: an
+        // Anthropic stream has at most one error event.
+        let errorEventForwarded = false;
         // Whether at least one content block (text, thinking, tool_use or an
         // annotation result) was actually enqueued for the client. The
         // onResponse health judgement reads req.contentDelivered: an SSE error
         // frame that arrives after real output must not flip a request the
         // client already received into a recorded failure.
-        // Per-attempt invariant: start every conversion with the flag cleared
-        // so a retry/fallback spread never inherits a previous attempt's
-        // delivery stamp.
+        // Per-attempt invariant: the verdict markers are cleared at the top of
+        // transformResponseIn (before the passthrough branch) and at every
+        // fallback boundary in routes.ts. This only refreshes the delivery
+        // stamp, together with the locals that feed it.
         if (context?.req) {
           context.req.contentDelivered = false;
         }
@@ -631,7 +658,15 @@ export class AnthropicTransformer implements Transformer {
                 currentContentBlockIndex = -1;
               }
 
-              if (stopReasonMessageDelta) {
+              if (errorTruncates) {
+                // Neither message_delta is emitted on top of a truncating error:
+                // the upstream's own (a relay that ends with finish_reason
+                // "error" maps to end_turn here) would tell the client the turn
+                // completed, and the synthetic fallback below would additionally
+                // seed the usage cache with the router's estimate as if it were a
+                // reported counter. The forwarded `event: error` already speaks
+                // for the turn, and message_stop keeps the stream closed.
+              } else if (stopReasonMessageDelta) {
                 safeEnqueue(
                   encoder.encode(
                     `event: message_delta\ndata: ${JSON.stringify(
@@ -724,6 +759,9 @@ export class AnthropicTransformer implements Transformer {
               });
 
               if (data === "[DONE]") {
+                // The upstream's own end-of-stream marker: a later error frame is
+                // late noise, not the event that ended this turn.
+                cleanFinishSeen = true;
                 continue;
               }
 
@@ -740,8 +778,14 @@ export class AnthropicTransformer implements Transformer {
                   // frame does not overwrite the delivery marker: when content
                   // already reached the client the onResponse hook ignores this
                   // flag for the health/usage failure judgement.
+                  if (!cleanFinishSeen) {
+                    errorTruncates = true;
+                  }
                   if (context?.req) {
                     context.req.sseError = chunk.error;
+                    // An error frame after the upstream's own clean finish is late
+                    // noise; one without it ended the turn.
+                    context.req.sseErrorAfterCleanFinish = !errorTruncates;
                   }
                   const errorMessage = {
                     type: "error",
@@ -756,6 +800,7 @@ export class AnthropicTransformer implements Transformer {
                       `event: error\ndata: ${JSON.stringify(errorMessage)}\n\n`
                     )
                   );
+                  errorEventForwarded = true;
                   continue;
                 }
 
@@ -767,6 +812,12 @@ export class AnthropicTransformer implements Transformer {
 
                   // Use pre-calculated token count from router (tiktoken estimate)
                   // so Claude Code can track context usage for auto-compression.
+                  // That counter is the transformer's own synthesis, not an
+                  // upstream report: mark it so the usage row is labelled
+                  // estimated when no real usage frame ever follows.
+                  if (context?.req) {
+                    context.req.inputUsageSynthesized = true;
+                  }
                   const estimatedInputTokens = context?.req?.tokenCount || 0;
 
                   const messageStart = {
@@ -798,6 +849,22 @@ export class AnthropicTransformer implements Transformer {
                 const choice = chunk.choices?.[0];
                 if (chunk.usage) {
                   captureInputUsage(inputUsage, chunk.usage);
+                  // Only a frame that reports an INPUT-side count supersedes the
+                  // synthesis. A frame carrying just output (completion_tokens)
+                  // says nothing about the input counter, so clearing on it would
+                  // let the surviving router estimate pose as a reported counter —
+                  // exactly the shape that blanked the daily usage totals.
+                  if (context?.req && (
+                    chunk.usage.prompt_tokens ||
+                    chunk.usage.input_tokens ||
+                    chunk.usage.prompt_tokens_details?.cached_tokens ||
+                    chunk.usage.input_tokens_details?.cached_tokens ||
+                    chunk.usage.prompt_cache_hit_tokens ||
+                    chunk.usage.cache_read_input_tokens ||
+                    chunk.usage.cache_creation_input_tokens
+                  )) {
+                    context.req.inputUsageSynthesized = false;
+                  }
                   // OpenAI-compatible upstreams report cache reads in either
                   // prompt_tokens_details.cached_tokens or the DeepSeek-style
                   // prompt_cache_hit_tokens; accept whichever is present.
@@ -1238,6 +1305,60 @@ export class AnthropicTransformer implements Transformer {
 
                     const anthropicStopReason =
                       stopReasonMapping[choice.finish_reason] || "end_turn";
+
+                    // A real finish_reason is the upstream's terminal signal.
+                    // "error" is excluded: the Responses-to-Chat converter emits
+                    // it beside the error object to end a truncated turn, and
+                    // mapping it to a clean finish would hide that truncation.
+                    if (typeof choice.finish_reason === "string" && choice.finish_reason && choice.finish_reason !== "error") {
+                      cleanFinishSeen = true;
+                    } else if (choice.finish_reason === "error") {
+                      // Some upstreams signal failure ONLY through finish_reason,
+                      // with no error object anywhere. That ends the turn — but a
+                      // clean finish already seen makes it late noise, exactly like
+                      // a trailing error object (the 2026-11-10 shape). Treating it
+                      // as truncation unconditionally would redden a provider whose
+                      // answer the client received in full.
+                      if (!cleanFinishSeen) {
+                        errorTruncates = true;
+                      }
+                      if (context?.req) {
+                        if (!context.req.sseError) {
+                          context.req.sseError = {
+                            type: "finish_reason_error",
+                            message: 'Upstream finished with finish_reason "error"',
+                          };
+                        }
+                        // Sticky: once truncated, a later stray signal cannot
+                        // upgrade the verdict back to clean.
+                        context.req.sseErrorAfterCleanFinish = !errorTruncates;
+                      }
+                      // Suppression below removes the fabricated clean finish, but a
+                      // truncated stream that simply ends after partial content would
+                      // give the client NEITHER a stop reason NOR an error. Forward the
+                      // same explicit error signal an error-object frame emits, so the
+                      // truncation is observable on the wire and not only in bookkeeping.
+                      // Gated on the truncation itself: when the upstream already ended
+                      // cleanly the client has its end_turn, and a stray late signal must
+                      // not bolt an error onto a completed answer.
+                      if (errorTruncates && !errorEventForwarded) {
+                        safeEnqueue(
+                          encoder.encode(
+                            `event: error\ndata: ${JSON.stringify({
+                              type: "error",
+                              message: {
+                                type: "api_error",
+                                message: JSON.stringify(context?.req?.sseError ?? {
+                                  type: "finish_reason_error",
+                                  message: 'Upstream finished with finish_reason "error"',
+                                }),
+                              },
+                            })}\n\n`
+                          )
+                        );
+                        errorEventForwarded = true;
+                      }
+                    }
 
                     // Only set the stop_reason here; do NOT build/overwrite usage.
                     // Usage is owned by the `if (chunk.usage)` merge above (which runs

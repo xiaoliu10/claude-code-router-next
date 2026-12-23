@@ -82,7 +82,7 @@ test("routing: normalizeRoutingSnapshot whitelists fields and coerces shapes", (
     familyRouting: 1, fallbackEnabled: "yes", revision: "r9", junk: true,
   })
   assert.deepEqual(plain(s), {
-    providers: [{ name: "a", models: ["m1"] }],
+    providers: [{ name: "a", enabled: true, models: ["m1"] }],
     routes: [{ scope: "global", field: "default", target: "a,m1", fallback: ["x"] }],
     familyRouting: false, fallbackEnabled: false, revision: "r9",
   }, "only real booleans pass the projection")
@@ -591,6 +591,25 @@ test("usage: normalizeUsageSnapshot whitelists contract fields only", () => {
   assert.equal(JSON.stringify(covered).includes("sekret"), false, "coverage carries no foreign fields");
   assert.deepEqual(plain(Q.normalizeUsageSnapshot(null)).byProvider, [])
   // Older gateways without the optional TTFT/speed fields stay compatible.
+  // Snapshot-level coverage passes optional cache writes through; older
+  // gateways without the field keep working (undefined → UI renders —).
+  const withWrite = Q.normalizeUsageSnapshot({
+    period: "7d", totalRequests: 4, successCount: 4,
+    covered: { requests: 3, inputTokens: 200, outputTokens: 24, cacheReadTokens: 150, cacheWriteTokens: 7 },
+  });
+  assert.deepEqual(plain(withWrite.covered), { estimated: false, requests: 3, inputTokens: 200, outputTokens: 24, cacheReadTokens: 150, cacheWriteTokens: 7 });
+  const withoutWrite = Q.normalizeUsageSnapshot({
+    period: "7d", totalRequests: 4, successCount: 4,
+    covered: { requests: 3, inputTokens: 200, outputTokens: 24, cacheReadTokens: 150 },
+  });
+  assert.equal(withoutWrite.covered.cacheWriteTokens, undefined);
+  // A non-integer write must not sneak through the whitelist.
+  const badWrite = Q.normalizeUsageSnapshot({
+    period: "7d", totalRequests: 4, successCount: 4,
+    covered: { requests: 3, inputTokens: 200, outputTokens: 24, cacheReadTokens: 150, cacheWriteTokens: 1.5 },
+  });
+  assert.equal(badWrite.covered.cacheWriteTokens, undefined);
+
   const legacy = Q.normalizeUsageSnapshot({ period: "today", totalRequests: 1 })
   assert.equal(legacy.avgTtftMs, null)
   assert.equal(legacy.avgTokensPerSecond, null)
@@ -648,7 +667,7 @@ test("formatMs/formatSpeed/formatSuccessRate follow the summary-card contract", 
 test("records: normalizeRecord whitelists fields; responseBody/sessionId never reach render data", () => {
   const r = Q.normalizeRecord({
     timestamp: "2026-11-17T09:05:03Z", provider: "alpha", model: "m1",
-    originalModel: "m0", upstreamModel: "m2", clientType: "claude-code", scenarioType: "think",
+    originalModel: "m0", upstreamModel: "m2", modelFamily: "opus", clientType: "claude-code", scenarioType: "think",
     inputTokens: 10, effectiveInputTokens: 13, outputTokens: 5, cacheReadTokens: 1, cacheWriteTokens: 2,
     ttftMs: 300, tokensPerSecond: 42.5, durationMs: 1500,
     status: "error", usageEstimated: true, errorMessage: "boom",
@@ -656,7 +675,7 @@ test("records: normalizeRecord whitelists fields; responseBody/sessionId never r
   })
   assert.deepEqual(plain(r), {
     timestamp: "2026-11-17T09:05:03Z", provider: "alpha", model: "m1",
-    originalModel: "m0", upstreamModel: "m2", clientType: "claude-code", scenarioType: "think",
+    originalModel: "m0", upstreamModel: "m2", modelFamily: "opus", clientType: "claude-code", scenarioType: "think",
     inputTokens: 10, effectiveInputTokens: 13, outputTokens: 5, cacheReadTokens: 1, cacheWriteTokens: 2,
     ttftMs: 300, tokensPerSecond: 42.5, durationMs: 1500,
     status: "error", usageEstimated: true, errorMessage: "boom",

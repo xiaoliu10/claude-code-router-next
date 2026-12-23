@@ -69,7 +69,7 @@ import {
 } from "@wengine-ai/claude-code-router-shared";
 import fastifyMultipart from "@fastify/multipart";
 import AdmZip from "adm-zip";
-import { query as queryUsage, querySummary as queryUsageSummary, clear as clearUsage } from "./usage-store";
+import { query as queryUsage, queryPage as queryUsagePage, querySummary as queryUsageSummary, clear as clearUsage } from "./usage-store";
 import { listAnthropicCompatibleModels } from "./models";
 
 // A tuple calls `new` on the registry value. Probe its constructor capability
@@ -98,6 +98,18 @@ function isTransformerConstructor(value: unknown): boolean {
 function listAvailableModels(config: any) {
   const health = getHealthStore();
   return listAnthropicCompatibleModels(config, (provider, model) => health.isAvailable(provider, model));
+}
+
+/**
+ * Live-config variant for request handlers. The register-time `config`
+ * object is a snapshot: after POST /api/config or /api/config/reload the
+ * runtime serves the new providers while /v1/models kept advertising the
+ * stale startup list (observed as "all models gone" after a bad save +
+ * restore via reload). configService is the same source the request path
+ * uses, so the list can never lag the router.
+ */
+function listAvailableModelsLive(server: any) {
+  return listAvailableModels(server.configService.getAll());
 }
 
 interface ProviderQuotaUsage {
@@ -229,7 +241,7 @@ export async function registerAdminRoutes(server: any, config: any): Promise<any
   });
 
   _app.get("/v1/models", async () => {
-    const data = listAvailableModels(config);
+    const data = listAvailableModelsLive(server);
     return {
       object: "list",
       data,
@@ -241,7 +253,7 @@ export async function registerAdminRoutes(server: any, config: any): Promise<any
 
   _app.get("/v1/models/:modelId", async (req: any, reply: any) => {
     const modelId = decodeURIComponent(req.params.modelId);
-    const model = listAvailableModels(config).find((item) => item.id === modelId);
+    const model = listAvailableModelsLive(server).find((item) => item.id === modelId);
     if (!model) {
       reply.status(404);
       return {
@@ -889,9 +901,10 @@ export async function registerAdminRoutes(server: any, config: any): Promise<any
   _app.get("/api/usage", async (req: any, reply: any) => {
     try {
       const q = req.query as any;
-      const result = queryUsage({
+      const filters = {
         startTime: q.startDate,
         endTime: q.endDate,
+        route: q.route,
         model: q.model,
         provider: q.provider,
         scenario: q.scenario,
@@ -900,7 +913,12 @@ export async function registerAdminRoutes(server: any, config: any): Promise<any
         status: q.status,
         page: q.page ? parseInt(q.page, 10) : undefined,
         pageSize: q.pageSize ? parseInt(q.pageSize, 10) : undefined,
-      });
+      };
+      // `summary=0` is a Desktop-only opt-out: record paging does not need the
+      // full-window aggregate, which is the expensive half of this endpoint.
+      const result = q.summary === "0" || q.summary === "false"
+        ? queryUsagePage(filters)
+        : queryUsage(filters);
       return result;
     } catch (error) {
       console.error("Failed to query usage:", error);

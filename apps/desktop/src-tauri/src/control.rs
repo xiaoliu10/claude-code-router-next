@@ -8,7 +8,7 @@
 //! writers still require server-side concurrency support for atomic protection.
 
 mod historical_usage;
-use crate::api::{AdminClient, ConditionalSaveError, TargetCatalog};
+use crate::api::{AdminClient, ConditionalSaveError, RoutingProvider, TargetCatalog};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
@@ -41,6 +41,9 @@ const MAX_ALIAS_LENGTH: usize = 64;
 /// Defaults and bounds for the usage records pager; the panel shows 20 rows.
 const DEFAULT_USAGE_PAGE: u32 = 1;
 const DEFAULT_USAGE_PAGE_SIZE: u32 = 20;
+/// Full-window usage aggregates scan the whole table (multi-second at
+/// ~400k records); the generic admin timeout is too tight for period "all".
+const USAGE_HTTP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const MAX_USAGE_PAGE_SIZE: u32 = 50;
 /// Error messages are display hints; 500 characters is enough without
 /// shipping an upstream response body across IPC.
@@ -76,12 +79,6 @@ pub struct RoutingRoute {
     pub field: String,
     pub target: Option<String>,
     pub fallback: Vec<String>,
-}
-
-#[derive(Serialize, Clone, Debug)]
-pub struct RoutingProvider {
-    pub name: String,
-    pub models: Vec<String>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -133,13 +130,19 @@ pub struct CoveredUsage {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cache_read_tokens: u64,
+    /// Gateways predating the field omit it; the UI then renders the write
+    /// column as unknown instead of mixing scopes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_write_tokens: Option<u64>,
 }
 
 #[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct UsageFilterOptions {
     pub clients: Vec<String>,
     pub providers: Vec<String>,
     pub models: Vec<String>,
+    pub original_models: Vec<String>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -183,8 +186,8 @@ pub struct UsageRecordsPage {
     pub records: Vec<UsageRecordView>,
 }
 
-/// Whitelisted record fields only: responseBody, sessionId, stream, id,
-/// modelFamily, and any key/config field are never projected across IPC.
+/// Whitelisted record fields only: responseBody, sessionId, stream, id, and
+/// any key/config field are never projected across IPC.
 #[derive(Serialize, Clone, PartialEq, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageRecordView {
@@ -193,6 +196,7 @@ pub struct UsageRecordView {
     pub model: String,
     pub original_model: Option<String>,
     pub upstream_model: Option<String>,
+    pub model_family: Option<String>,
     pub client_type: Option<String>,
     pub scenario_type: String,
     pub input_tokens: u64,
@@ -236,6 +240,8 @@ pub struct UsageFilters {
     client_type: Option<String>,
     provider: Option<String>,
     model: Option<String>,
+    /// Requested-route prefix (original_model), e.g. "ccr-sonnet".
+    route: Option<String>,
 }
 
 impl UsageFilters {
@@ -244,6 +250,7 @@ impl UsageFilters {
             ("clientType", self.client_type.as_deref()),
             ("provider", self.provider.as_deref()),
             ("model", self.model.as_deref()),
+            ("route", self.route.as_deref()),
         ]
         .into_iter()
         .filter_map(|(key, value)| Some((key, value.filter(|s| !s.is_empty())?)))
@@ -509,7 +516,7 @@ impl ControlService {
         if filters.active() {
             // Older gateways apply dimension filters only on the paginated route.
             let mut response = client
-                .get_json(&usage_page_path(query, 1, 1))
+                .get_json_with_timeout(&usage_page_path(query, 1, 1), USAGE_HTTP_TIMEOUT)
                 .await
                 .map_err(|_| ERR_USAGE.to_string())?;
             return response
@@ -522,7 +529,7 @@ impl ControlService {
         } else {
             format!("/api/usage/summary?{}", query.join("&"))
         };
-        client.get_json(&path).await
+        client.get_json_with_timeout(&path, USAGE_HTTP_TIMEOUT).await
     }
 
     pub(crate) async fn usage_snapshot(
@@ -595,14 +602,17 @@ impl ControlService {
         page_size: Option<u32>,
         filters: &UsageFilters,
     ) -> Result<UsageRecordsPage, String> {
-        let query = usage_query(usage_period_window(period)?.as_ref(), filters);
+        let mut query = usage_query(usage_period_window(period)?.as_ref(), filters);
+        // Record paging never consumes the summary; skipping it keeps every
+        // page in the sub-second range regardless of table size.
+        query.push("summary=0".into());
         let page = page.unwrap_or(DEFAULT_USAGE_PAGE).max(1);
         let page_size = page_size
             .unwrap_or(DEFAULT_USAGE_PAGE_SIZE)
             .clamp(1, MAX_USAGE_PAGE_SIZE);
         let response = self
             .client()?
-            .get_json(&usage_page_path(query, page, page_size))
+            .get_json_with_timeout(&usage_page_path(query, page, page_size), USAGE_HTTP_TIMEOUT)
             .await
             .map_err(|error| {
                 if filters.active() {
@@ -896,13 +906,7 @@ fn routing_snapshot_from(config: &Value) -> RoutingSnapshot {
         .and_then(Value::as_bool)
         .unwrap_or(false);
     RoutingSnapshot {
-        providers: crate::api::providers(config)
-            .into_iter()
-            .map(|provider| RoutingProvider {
-                name: provider.name,
-                models: provider.models,
-            })
-            .collect(),
+        providers: crate::api::routing_providers(config),
         routes,
         family_routing: router
             .and_then(|router| router.get("enableFamilyRouting"))
@@ -1448,6 +1452,7 @@ fn usage_snapshot_from(summary: &Value, period: &str) -> Result<UsageSnapshot, S
             output_tokens: summary["coveredOutputTokens"].as_u64()?,
             estimated: summary["coveredEstimatedCount"].as_u64()? > 0,
             cache_read_tokens: summary["coveredCacheReadTokens"].as_u64()?,
+            cache_write_tokens: summary.get("coveredCacheCreationTokens").and_then(Value::as_u64),
         })
     })();
     Ok(UsageSnapshot {
@@ -1455,6 +1460,7 @@ fn usage_snapshot_from(summary: &Value, period: &str) -> Result<UsageSnapshot, S
             clients: usage_filter_keys(summary, "byClient"),
             providers: usage_filter_keys(summary, "byProvider"),
             models: usage_filter_keys(summary, "byModel"),
+            original_models: usage_filter_keys(summary, "byOriginalModel"),
         },
         covered,
         historical_input_estimate: false,
@@ -1513,6 +1519,7 @@ fn usage_record_view(entry: &Value) -> Option<UsageRecordView> {
         model: projected_text(entry.get("model")).unwrap_or_default(),
         original_model: projected_text(entry.get("originalModel")),
         upstream_model: projected_text(entry.get("upstreamModel")),
+        model_family: projected_text(entry.get("modelFamily")),
         client_type: projected_text(entry.get("clientType")),
         scenario_type: projected_text(entry.get("scenarioType")).unwrap_or_default(),
         input_tokens: counter(entry, "inputTokens"),
@@ -1723,11 +1730,13 @@ mod tests {
     #[test]
     fn snapshot_projects_all_scopes_flags_and_revision() {
         let snapshot = routing_snapshot_from(&config());
-        assert_eq!(snapshot.providers.len(), 1);
+        assert_eq!(snapshot.providers.len(), 2);
         assert_eq!(snapshot.providers[0].name, "alpha");
+        assert!(snapshot.providers[0].enabled);
+        assert_eq!(snapshot.providers[1].name, "beta");
+        assert_eq!(snapshot.providers[1].models, ["three"]);
+        assert!(!snapshot.providers[1].enabled);
         assert!(snapshot.family_routing);
-        // Disabled providers stay valid as fallback owners server-side, so the
-        // list is projected verbatim even though beta is filtered elsewhere.
         assert_eq!(
             route(&snapshot, "global", "default").fallback,
             ["alpha,two", "beta,three"]
@@ -1894,10 +1903,10 @@ mod tests {
         let revision = revision_of(&original);
         let mut expected = original.clone();
         expected["Router"]["families"]["opus"]["think"] = json!("alpha,one");
-        expected["Router"]["families"]["opus"]["fallback"]["think"] = json!(["alpha,two"]);
+        expected["Router"]["families"]["opus"]["fallback"]["think"] = json!(["beta,three", "alpha,two"]);
         expected["Router"]["families"]["sonnet"] = json!({"default": "alpha,two"});
         let mut opus = group_change(&revision, "opus", "think", "alpha,one");
-        opus.fallback = Some(vec!["alpha,two".into()]);
+        opus.fallback = Some(vec!["beta,three".into(), "alpha,two".into()]);
         let changes = vec![
             opus,
             group_change(&revision, "sonnet", "default", "alpha,two"),
@@ -2482,6 +2491,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn save_disabled_target_and_reordered_fallback_survive_reenable() {
+        let original = config();
+        let mut expected = original.clone();
+        expected["Router"]["default"] = json!("beta,three");
+        expected["fallback"]["default"] = json!(["beta,three", "alpha,two"]);
+        let mock = config_mock(
+            vec![
+                response(original.clone()),
+                response(json!({ "success": true })),
+                response(expected.clone()),
+            ],
+            &original,
+        );
+        let service = ControlService::new(Some(mock.client()));
+        let mut change = group_change(&revision_of(&original), "global", "default", "beta,three");
+        change.fallback = Some(vec!["beta,three".into(), "alpha,two".into()]);
+        let saved = service.routing_save(change).await.unwrap();
+        let requests = mock.finish().await;
+        let envelope: Value =
+            serde_json::from_str(requests[1].split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(envelope["config"], expected);
+        assert!(!saved.providers[1].enabled);
+        expected["Providers"][1]["enabled"] = json!(true);
+        let restored = routing_snapshot_from(&expected);
+        assert!(restored.providers[1].enabled);
+        assert_eq!(restored.routes, saved.routes);
+    }
+
+    #[tokio::test]
     async fn save_rejects_stale_unavailable_and_malformed_without_posting() {
         // Stale revision: config fetched, nothing posted.
         let mock = Mock::new(vec![response(config())]);
@@ -2501,11 +2539,11 @@ mod tests {
         assert_eq!(mock.finish().await.len(), 1);
 
         // Unavailable target and fallback entries: validated after the fresh
-        // fetch, still no post (beta is disabled, ghost models do not exist).
-        for (target, fallback) in [
-            (Some("alpha,ghost".to_string()), None),
-            (None, Some(vec!["beta,three".to_string()])),
-            (Some("beta,three".to_string()), None),
+        // fetch, still no post, even when the provider is disabled.
+        for (target, fallback, expected_reason) in [
+            (Some("alpha,ghost".into()), None, "does not list model"),
+            (None, Some(vec!["beta,ghost".into()]), "does not list model"),
+            (Some("unknown,three".into()), None, "is not configured"),
         ] {
             let mock = Mock::new(vec![response(config())]);
             let service = ControlService::new(Some(mock.client()));
@@ -2522,12 +2560,6 @@ mod tests {
                 .unwrap_err();
             assert!(error.starts_with("Routing choice \""), "{error}");
             assert!(error.contains("is no longer available"), "{error}");
-            // The reason distinguishes a disabled provider from a missing model.
-            let expected_reason = if error.contains("beta,three") {
-                "is disabled"
-            } else {
-                "does not list model"
-            };
             assert!(error.contains(expected_reason), "{error}");
             assert_eq!(mock.finish().await.len(), 1);
         }
@@ -2711,7 +2743,8 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&snapshot.filter_options).unwrap(),
             json!({
-                "clients": ["unknown"], "providers": ["$SECRET", "alpha", "beta"], "models": ["model-a"]
+                "clients": ["unknown"], "providers": ["$SECRET", "alpha", "beta"], "models": ["model-a"],
+                "originalModels": []
             })
         );
         assert!(!rendered.contains("client-secret"));
@@ -2884,6 +2917,16 @@ mod tests {
             ),
             (1, 100, 10, 90)
         );
+        // Legacy gateways omit covered cache writes: keep the subset usable
+        // and let the UI render the write column as unknown.
+        assert_eq!(covered.cache_write_tokens, None);
+        assert!(!serialized(&covered).contains("cacheWriteTokens"));
+        summary["coveredCacheCreationTokens"] = json!(8);
+        let covered = usage_snapshot_from(&summary, "7d")
+            .unwrap()
+            .covered
+            .unwrap();
+        assert_eq!(covered.cache_write_tokens, Some(8));
         assert!(!covered.estimated);
         summary["coveredOutputTokens"] = Value::Null;
         assert!(usage_snapshot_from(&summary, "7d")
@@ -2985,6 +3028,7 @@ mod tests {
         assert_eq!(full.upstream_model.as_deref(), Some("claude-opus-4-5"));
         assert_eq!(full.client_type.as_deref(), Some("claude-code"));
         assert_eq!(full.scenario_type, "think");
+        assert_eq!(full.model_family.as_deref(), Some("opus"));
         assert_eq!(full.input_tokens, 100);
         assert_eq!(full.effective_input_tokens, Some(170));
         assert_eq!(full.output_tokens, 200);
@@ -3018,7 +3062,6 @@ mod tests {
             "\"sessionId\"",
             "\"stream\"",
             "row-1",
-            "modelFamily",
             "responseBody",
             "summary",
             "APIKEY",
@@ -3064,7 +3107,7 @@ mod tests {
             .unwrap();
         let requests = mock.finish().await;
         assert!(requests[0].starts_with("GET /api/usage/summary HTTP/"));
-        assert!(requests[1].starts_with("GET /api/usage?page=2&pageSize=20 HTTP/"));
+        assert!(requests[1].starts_with("GET /api/usage?summary=0&page=2&pageSize=20 HTTP/"));
     }
 
     #[tokio::test]
@@ -3117,13 +3160,16 @@ mod tests {
         assert!(requests[0].starts_with(&format!(
             "GET /api/usage?{dimensions}&page=1&pageSize=1 HTTP/"
         )));
-        for (request, pager) in requests[1..]
+        // usage_records additionally carries summary=0 (record paging skips
+        // the full-window aggregate); the filtered trend snapshot keeps its
+        // summary because it reads response.summary directly.
+        for (request, middle) in requests[1..]
             .iter()
-            .zip(["page=1&pageSize=1", "page=3&pageSize=50"])
+            .zip(["page=1&pageSize=1", "summary=0&page=3&pageSize=50"])
         {
             assert!(request.starts_with("GET /api/usage?startDate="));
             assert!(request.contains("&endDate="));
-            assert!(request.contains(&format!("&{dimensions}&{pager} HTTP/")));
+            assert!(request.contains(&format!("&{dimensions}&{middle} HTTP/")));
         }
         assert!(requests[1].contains(&format!("&endDate={}&", encode_query(&trend.updated_at))));
     }

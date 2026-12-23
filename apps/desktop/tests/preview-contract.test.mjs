@@ -34,7 +34,7 @@ const USAGE_KEYS = [
 const USAGE_ROW_KEYS = ["name", "requests", "inputTokens", "effectiveInputTokens", "outputTokens"]
 const RECORDS_PAGE_KEYS = ["period", "page", "pageSize", "total", "records"]
 const RECORD_KEYS = [
-  "timestamp", "provider", "model", "originalModel", "upstreamModel",
+  "timestamp", "provider", "model", "originalModel", "upstreamModel", "modelFamily",
   "clientType", "scenarioType", "inputTokens", "effectiveInputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens",
   "ttftMs", "tokensPerSecond", "durationMs", "status", "usageEstimated", "errorMessage",
 ]
@@ -103,6 +103,7 @@ function assertRoutingSnapshot(s, label) {
   assert.ok(Array.isArray(s.providers) && s.providers.length > 0, `${label}: providers listed`)
   for (const p of s.providers) {
     assert.equal(typeof p.name, "string")
+    assert.equal(typeof p.enabled, "boolean")
     assert.ok(Array.isArray(p.models), `${label}: provider.models array`)
     for (const m of p.models) assert.equal(typeof m, "string")
   }
@@ -163,6 +164,10 @@ test("preview: usage_records paginates with cross-page totals, error and estimat
   for (const banned of RECORDS_BANNED) assert.equal(s.includes(banned), false, `${banned} must never cross IPC`)
   assert.ok(first.records.some((r) => r.status === "error" && r.errorMessage), "an error record is present")
   assert.ok(first.records.some((r) => r.usageEstimated), "an estimated record is present")
+  // Route column sync: preview records carry modelFamily (with a null case so
+  // the legacy fallback stays visible), matching the web family/scenario tag.
+  assert.ok(first.records.some((r) => r.modelFamily === null), "a legacy no-family record is present")
+  assert.ok(first.records.some((r) => typeof r.modelFamily === "string" && r.modelFamily), "a family-tagged record is present")
 
   const second = await previewCall(invoke, "usage_records", { period: "today", page: 2, pageSize: 20 })
   assert.equal(second.page, 2)
@@ -244,6 +249,17 @@ test("preview: Codex reset requires the listed account revision and rejects stal
   assert.equal((await previewCall(invoke, "codex_reset_credits")).availableCount, 0)
 })
 
+test('preview: disabled routing models remain listed across provider toggles', async () => {
+  const invoke = Q.createPreviewInvoke();
+  const before = await invoke('routing_snapshot');
+  const beta = before.providers.find(p => p.name === 'beta.example.com');
+  await invoke('provider_set_enabled', { name: beta.name, enabled: false });
+  const after = await invoke('routing_snapshot');
+  assert.notEqual(after.revision, before.revision);
+  assert.deepEqual({ ...after.providers.find(p => p.name === beta.name) }, { ...beta, enabled: false });
+  assert.deepEqual(after.routes, before.routes);
+});
+
 test("preview: provider_add returns only the name and updates safe quota and routing projections", async () => {
   const invoke = Q.createPreviewInvoke()
   const provider = { name: 'example.com', baseUrl: 'https://example.com/v1', apiKey: 'test-key', models: ['one'] }
@@ -255,7 +271,7 @@ test("preview: provider_add returns only the name and updates safe quota and rou
   const quota = await invoke('quota_snapshot', { provider: provider.name })
   const routing = await invoke('routing_snapshot')
   assert.equal(quota.providers.filter(p => p.name === provider.name).length, 1)
-  assert.deepEqual(JSON.parse(JSON.stringify(routing.providers.at(-1))), { name: provider.name, models: ['one'] })
+  assert.deepEqual(JSON.parse(JSON.stringify(routing.providers.at(-1))), { name: provider.name, enabled: true, models: ['one'] })
   assert.doesNotMatch(JSON.stringify([added, quota, routing]), /test-key|https:\/\/example\.com/)
 })
 
@@ -274,7 +290,7 @@ test('preview: provider_get projects editable fields and provider_update preserv
   assert.ok(quota.providers.some(p => p.name === change.name))
   assert.equal(quota.providers.filter(p => p.name === provider.name).length, 1)
   const routes = await invoke('routing_snapshot')
-  assert.deepEqual(JSON.parse(JSON.stringify(routes.providers.at(-1))), { name: change.name, models: change.models })
+  assert.deepEqual(JSON.parse(JSON.stringify(routes.providers.at(-1))), { name: change.name, enabled: true, models: change.models })
 })
 
 test('preview: provider_get summarizes protected tuples and omitted transformer keeps the chain', async () => {
@@ -408,7 +424,7 @@ test("preview: usage dropdown choices lead to matching summary, trend and paged 
   const invoke = Q.createPreviewInvoke()
   const period = "7d"
   const summary = await previewCall(invoke, "usage_snapshot", { period })
-  for (const key of ["clients", "providers", "models"]) assert.ok(summary.filterOptions[key].length > 1)
+  for (const key of ["clients", "providers", "models", "originalModels"]) assert.ok(summary.filterOptions[key].length > 1)
   const sample = (await previewCall(invoke, "usage_records", { period })).records[0]
   const filters = { clientType: sample.clientType, provider: sample.provider, model: sample.model }
   const [filtered, trend, page] = await Promise.all([
@@ -525,12 +541,19 @@ test("preview: plugin DTOs model partial catalog, install/update, safe actions a
   const inventory = await previewCall(invoke, "plugin_inventory")
   assert.deepEqual(Object.keys(inventory), ["plugins"])
   for (const row of inventory.plugins) {
-    const { connectionState, ...required } = row
+    const { connectionState, models, ...required } = row
     assert.deepEqual(Object.keys(required), ["id", "name", "version", "loaded", "actions"])
     assert.ok(Array.isArray(row.actions))
-    assert.ok(connectionState === undefined || ["connected", "disconnected", "unknown"].includes(connectionState))
+    assert.ok(connectionState === undefined || ["connected", "disconnected", "unknown", "configured"].includes(connectionState))
+    // A catalog is a de-duplicated list of non-empty ids, or absent.
+    assert.ok(models === undefined || (Array.isArray(models) && models.every(id => typeof id === "string" && id.trim()) && new Set(models).size === models.length))
   }
   assert.equal(inventory.plugins.find(row => row.id === "codex").connectionState, "connected")
+  assert.deepEqual([...inventory.plugins.find(row => row.id === "codex").models], ["gpt-5", "gpt-5-codex"])
+  // WorkBuddy reports configuration only; the preview never claims a login.
+  const workbuddy = inventory.plugins.find(row => row.id === "workbuddy")
+  assert.equal(workbuddy.connectionState, "configured")
+  assert.deepEqual([...workbuddy.models], ["auto"])
   assert.ok(inventory.plugins.some(row => row.loaded && row.actions.includes("usage")))
   assert.ok(inventory.plugins.some(row => !row.loaded && row.actions.length === 0))
   const catalog = await previewCall(invoke, "plugin_catalog")
@@ -558,6 +581,8 @@ test("preview: plugin DTOs model partial catalog, install/update, safe actions a
   assert.equal(beforeStart.plugins.find(row => row.id === "gemini-oauth").loaded, false)
   assert.equal(beforeStart.plugins.find(row => row.id === "codex").version, update.installedVersion)
   assert.equal(beforeStart.plugins.find(row => row.id === "codex").connectionState, "disconnected")
+  // A disconnect must not leave the previous catalog on screen.
+  assert.equal(beforeStart.plugins.find(row => row.id === "codex").models, undefined)
   await previewCall(invoke, "service_action", { action: "stop" })
   await previewCall(invoke, "service_action", { action: "start" })
   const afterStart = await previewCall(invoke, "plugin_inventory")

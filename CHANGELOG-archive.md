@@ -8,6 +8,7 @@ This document archives the older release summaries that fall outside the "latest
 
 | 版本 | 发布内容 |
 | --- | --- |
+| **v2.3.2451** | CCR 2.3.2451 与 CCR Desktop 0.1.14：2450 的打包修正——npm 产物在升版前构建导致内嵌版本仍是 2449、更新检查永真；本版在升版后重建全部产物，功能与 2450 完全相同（阿里云 Token Plan 用量修复 + 桌面回退列表拖拽排序）。 |
 | **v2.3.2450** | CCR 2.3.2450 与 CCR Desktop 0.1.13：修复阿里云 Token Plan 用量不显示——去掉写死的工作区 id（其它账号不再被 NotAuthorised 拒绝），按月计量的单人套餐解析进「30 天」窗口，月度重置不再污染 5h/7d 过期判定；桌面路由页与项目自定义路由的回退列表支持拖拽排序（同列表、4px 阈值、可取消，箭头按钮保留，只读/忙碌列表禁用）。 |
 | **v2.3.2449** | CCR 2.3.2449 与 CCR Desktop 0.1.12：Chat 请求遇 401（供应商凭据失效）改为正常重试与回退并做健康隔离，不再死锁在失效 key 上（与 2448 的 402 处理一致，托管插件与 400/403 语义不变）；桌面调用记录表「模型」列改名「路由」，完整展示 originalModel → model → upstreamModel 链且不再截断。 |
 | **v2.3.2448** | CCR 2.3.2448 与 Qoder 插件 0.3.7：Chat 请求遇 402（账户欠费）改为正常重试与回退，不再死锁在报错模型；Qoder 国际站卡片新增签到与自动签到；gemini-agy-acp 新增 Antigravity TOS 合规审计与防回归测试。 |
@@ -98,6 +99,7 @@ This document archives the older release summaries that fall outside the "latest
 
 | Version | Release Details |
 | --- | --- |
+| **v2.3.2451** | CCR 2.3.2451 and CCR Desktop 0.1.14: packaging correction for 2450 — its npm artifacts were built before the version bump, embedding the 2449 constant and making the update check report an update forever. All artifacts are rebuilt after the bump; functionality is identical to 2450 (Aliyun Token Plan quota fix + Desktop drag-to-reorder fallback lists). |
 | **v2.3.2450** | CCR 2.3.2450 and CCR Desktop 0.1.13: the Aliyun Token Plan quota card works again — the hardcoded workspace id is gone (other accounts are no longer rejected with NotAuthorised), monthly-metered solo plans render in the "30 days" window, and the monthly reset no longer pollutes 5h/7d expiry. Desktop fallback lists on the routing tab and custom project routes support drag-to-reorder (same-list, 4px threshold, cancellable; arrow buttons retained; read-only/busy lists disabled). |
 | **v2.3.2449** | CCR 2.3.2449 and CCR Desktop 0.1.12: chat HTTP 401 (revoked/expired provider credential) now retries and fails over with health isolation instead of looping on the dead key (mirrors the 402 handling from 2.3.2448; managed-plugin budgets and 400/403 semantics unchanged). The Desktop usage records table renames the model column to Route and shows the full originalModel → model → upstreamModel chain as wrapped text instead of truncating it. |
 | **v2.3.2448** | CCR 2.3.2448 and Qoder 0.3.7: chat 402 (unpaid account) now retries and fails over instead of looping on the erroring model; the Qoder international card gains daily and automatic check-in; gemini-agy-acp adds an Antigravity TOS compliance audit with regression tests. |

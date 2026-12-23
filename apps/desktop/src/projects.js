@@ -128,6 +128,7 @@
       var o = p && typeof p === 'object' ? p : {};
       return {
         name: toStr(o.name) || '未命名提供方',
+        enabled: o.enabled !== false,
         models: Array.isArray(o.models) ? o.models.filter(function (m) { return typeof m === 'string' && m; }) : [],
       };
     });
@@ -226,8 +227,7 @@
   }
 
   // Validate CHANGED targets only: values equal to the baseline roundtrip even
-  // when the provider/model is currently stale or disabled; new or edited
-  // targets must match the current available choices.
+  // when stale. New targets must be configured, including on disabled providers.
   function validateRouterChange(router, baseline, choices) {
     var s = router && typeof router === 'object' ? router : {};
     var base = baseline && typeof baseline === 'object' ? baseline : {};
@@ -813,10 +813,10 @@
   // Mirrors the server merge contract: known projected fields are replaced by
   // the submitted subset (absent -> deleted), unknown raw fields survive.
 
-  function createPreviewProjects() {
-    var providers = [
-      { name: 'alpha.example.com', models: ['claude-opus-4-5', 'claude-sonnet-4-5'] },
-      { name: 'beta.example.com', models: ['gemini-3-pro', 'glm-5'] },
+  function createPreviewProjects(routingProviders) {
+    var providers = routingProviders || [
+      { name: 'alpha.example.com', enabled: true, models: ['claude-opus-4-5', 'claude-sonnet-4-5'] },
+      { name: 'beta.example.com', enabled: true, models: ['gemini-3-pro', 'glm-5'] },
     ];
     // globalRaw already carries the root fallback merged into Router.fallback.
     var globalRaw = {
@@ -962,6 +962,8 @@
     var message = doc.getElementById('projects-msg');
     var refresh = doc.getElementById('projects-refresh');
     var scopes = new Map(), buffers = new Map();
+    var disabledTargets = new Set(), fallbackLabels = [];
+    function isDisabledTarget(value) { return disabledTargets.has(value); }
     var choiceSignature = null, currentSignature = null, refs = [], localError = '', newPath = '';
     function el(tag, cls, text) {
       var n = doc.createElement(tag);
@@ -1097,18 +1099,24 @@
         Object.keys(structuralRouter.families || {}).forEach(function (f) { omitInputs(structuralRouter.families[f]); });
         if (structuralRouter.models) Object.keys(structuralRouter.models).forEach(function (a) { structuralRouter.models[a] = true; });
       }
-      var nextChoices = canonicalJson(s && s.choices);
+      var providers = s && s.snapshot ? s.snapshot.providers : [];
+      var nextChoices = canonicalJson(providers);
       var choicesChanged = nextChoices !== choiceSignature;
       choiceSignature = nextChoices;
+      if (choicesChanged) disabledTargets = globalThis.RouteModelPicker.disabledTargets(providers);
       var signature = canonicalJson([s && s.selectedId, scope, global, structuralRouter, !p && busy,
         d ? d.clients : p && p.takeoverClients, s && s.confirmDeleteId, s && s.pending,
         !!p, !!(s && s.snapshot)]);
       if (signature === currentSignature) {
-        if (choicesChanged) globalThis.RouteModelPicker.refresh(body);
+        if (choicesChanged) {
+          globalThis.RouteModelPicker.refresh(body);
+          fallbackLabels.forEach(function (r) { r.node.textContent = globalThis.RouteModelPicker.label(r.value, isDisabledTarget); });
+        }
         refs.forEach(function (r) {
           var source = r.scope === 'root' ? router : r.scope === 'models' ? router.models || {} : router.families && router.families[r.scope] || {};
           var v = source[r.field] == null ? '' : String(source[r.field]);
           if (doc.activeElement !== r.node) r.node.value = v;
+          if (r.target) globalThis.RouteModelPicker.syncHint(r.node, isDisabledTarget);
         });
         updateActions(s, p, d, busy);
         return;
@@ -1118,7 +1126,7 @@
       var focusKey = active && active.dataset && active.dataset.projectInput;
       var selectionStart = active && active.selectionStart, selectionEnd = active && active.selectionEnd;
       var scroll = body.scrollTop;
-      body.textContent = ''; refs = [];
+      body.textContent = ''; refs = []; fallbackLabels = [];
       var addCard = el('div', 'card');
       addCard.appendChild(el('div', 'route-name', '添加项目'));
       addCard.appendChild(el('p', 'project-note', '添加时会创建 CCR 项目配置并默认接管 Claude Code；其他客户端需手动选择。'));
@@ -1171,7 +1179,7 @@
         b.setAttribute('aria-pressed', String(scope === f)); nav.appendChild(b);
       }); body.appendChild(nav);
       function pickModel(field, commit) {
-        return globalThis.RouteModelPicker.mount(field, function () { return controller.state().choices; }, commit);
+        return globalThis.RouteModelPicker.mount(field, function () { return controller.state().choices; }, commit, isDisabledTarget);
       }
       if (scope === 'models') {
         Object.keys(obj || {}).forEach(function (alias) {
@@ -1237,7 +1245,10 @@
             if (handleDisabled) handle.setAttribute('aria-disabled', 'true');
             else handle.title = '拖动调整顺序';
             row.appendChild(handle);
-            row.appendChild(el('span', 'fallback-order', (i + 1) + '.')); row.appendChild(el('span', 'fallback-name', name));
+            row.appendChild(el('span', 'fallback-order', (i + 1) + '.'));
+            var fallbackName = el('span', 'fallback-name', globalThis.RouteModelPicker.label(name, isDisabledTarget));
+            fallbackLabels.push({ node: fallbackName, value: name });
+            row.appendChild(fallbackName);
             var up = hintWhen(global, button('↑', function () { controller.moveFallback(id, scope, scenario, i, -1); }, global || i === 0)); up.setAttribute('aria-label', label + ' 上移回退 ' + name);
             var down = hintWhen(global, button('↓', function () { controller.moveFallback(id, scope, scenario, i, 1); }, global || i === entries.length - 1)); down.setAttribute('aria-label', label + ' 下移回退 ' + name);
             var remove = hintWhen(global, button('移除', function () { controller.removeFallback(id, scope, scenario, i); }, global)); remove.setAttribute('aria-label', label + ' 移除回退 ' + name);
@@ -1258,7 +1269,7 @@
       function routeInput(label, value, field) {
         var n = hintWhen(global, input(label, value, function (v) { controller.setTarget(id, scope, field, v); }, global, id + '|' + scope + '|' + field));
         n.placeholder = '选择供应商和模型';
-        refs.push({ node: n, scope: scope, field: field });
+        refs.push({ node: n, scope: scope, field: field, target: true });
         return pickModel(n, function (v) { controller.setTarget(id, scope, field, v); });
       }
       updateActions(s, p, d, busy);

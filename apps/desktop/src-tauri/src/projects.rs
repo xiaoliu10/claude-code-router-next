@@ -12,7 +12,7 @@
 //! takeover sync, so a failed mutation may still have written config; fixed
 //! error messages ask for a refresh instead of claiming nothing was written.
 
-use crate::api::{AdminClient, TargetCatalog};
+use crate::api::{AdminClient, RoutingProvider, TargetCatalog};
 use crate::control::{encode_query, revision_of, valid_alias, FAMILIES, SCENARIOS};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
@@ -51,12 +51,6 @@ const ERR_TAKEOVER_NOT_CONFIRMED: &str =
 const ERR_DELETE_NOT_CONFIRMED: &str = "Project delete was not confirmed; refresh the panel";
 
 // ============================== IPC projections ==============================
-
-#[derive(Serialize, Clone, Debug, PartialEq)]
-pub struct ProjectsProvider {
-    pub name: String,
-    pub models: Vec<String>,
-}
 
 /// Ordered scenario fallback chains, keyed by scenario name.
 type FallbackMap = BTreeMap<String, Vec<String>>;
@@ -148,7 +142,7 @@ pub struct ProjectView {
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectsSnapshot {
-    pub providers: Vec<ProjectsProvider>,
+    pub providers: Vec<RoutingProvider>,
     /// Global Router projection; the root-level `fallback` map is nested here.
     pub global_router: ProjectRouter,
     pub projects: Vec<ProjectView>,
@@ -595,13 +589,7 @@ fn project_view(entry: &Value, config: &Value) -> Option<ProjectView> {
 
 fn snapshot_from(config: &Value, entries: &[Value]) -> ProjectsSnapshot {
     ProjectsSnapshot {
-        providers: crate::api::providers(config)
-            .into_iter()
-            .map(|provider| ProjectsProvider {
-                name: provider.name,
-                models: provider.models,
-            })
-            .collect(),
+        providers: crate::api::routing_providers(config),
         global_router: global_router_from(config),
         projects: entries
             .iter()
@@ -753,8 +741,7 @@ fn check_target(target: &str, catalog: &TargetCatalog) -> Result<(), String> {
     }
 }
 
-/// A target identical to the raw base value is unchanged: existing stale or
-/// disabled choices roundtrip while unrelated fields are edited.
+/// Existing stale choices roundtrip while unrelated fields are edited.
 fn unchanged_target(base: Option<&Value>, target: &str) -> bool {
     base.and_then(Value::as_str).map(str::trim) == Some(target)
 }
@@ -1074,8 +1061,12 @@ mod tests {
             json!({"id": "-nopath"}),
         ];
         let snapshot = snapshot_from(&cfg, &entries);
-        assert_eq!(snapshot.providers.len(), 1);
+        assert_eq!(snapshot.providers.len(), 2);
         assert_eq!(snapshot.providers[0].name, "alpha");
+        assert!(snapshot.providers[0].enabled);
+        assert_eq!(snapshot.providers[1].name, "beta");
+        assert_eq!(snapshot.providers[1].models, ["three"]);
+        assert!(!snapshot.providers[1].enabled);
         assert_eq!(snapshot.projects.len(), 3);
 
         let custom = &snapshot.projects[0];
@@ -1322,7 +1313,7 @@ mod tests {
         assert!(requests
             .iter()
             .all(|request| !request.starts_with("POST /api/config ")));
-        // The stale disabled default roundtrips; unknown fields survive verbatim.
+        // The disabled default roundtrips; unknown fields survive verbatim.
         assert_eq!(posted_router(&requests[2]), expected);
     }
 
@@ -1489,13 +1480,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn save_accepts_disabled_provider_in_new_project_targets_and_fallbacks() {
+        let cfg = config();
+        let entry = project_entry();
+        let mut after = entry.clone();
+        let router = &mut after["Router"];
+        router["think"] = json!("beta,three");
+        router["fallback"]["think"] = json!(["alpha,one", "beta,three"]);
+        router["models"]["fast"] = json!("beta,three");
+        router["families"]["opus"]["default"] = json!("beta,three");
+        router["families"]["opus"]["fallback"]["think"] = json!(["beta,three", "alpha,two"]);
+        let mock = Mock::new(vec![
+            response(cfg.clone()),
+            response(projects_response(vec![entry.clone()])),
+            response(after.clone()),
+            response(cfg.clone()),
+            response(projects_response(vec![after.clone()])),
+        ]);
+        let snapshot = ProjectsService::new(Some(mock.client()))
+            .save(change_for(&entry, &cfg, false, draft_of(&after)))
+            .await
+            .unwrap();
+        assert_eq!(snapshot.projects[0].router, draft_of(&after));
+        let requests = mock.finish().await;
+        assert_eq!(posted_router(&requests[2]), after["Router"]);
+    }
+
+    #[tokio::test]
     async fn save_validates_only_changed_targets_after_fresh_fetch() {
         let cfg = config();
         let entry = project_entry();
-        // Changed scenario/family/alias targets and new fallback entries must be
-        // available; beta is disabled and ghost models do not exist.
+        // Only configured targets are valid, including on disabled providers.
         let mut changed_scenario = draft_of(&entry);
-        changed_scenario.think = Some("beta,three".into());
+        changed_scenario.think = Some("beta,ghost".into());
         let mut changed_family = draft_of(&entry);
         changed_family
             .families
@@ -1509,7 +1526,7 @@ mod tests {
             .models
             .as_mut()
             .unwrap()
-            .insert("fast".into(), "beta,three".into());
+            .insert("fast".into(), "missing,three".into());
         let mut new_fallback_entry = draft_of(&entry);
         new_fallback_entry
             .fallback
@@ -1519,9 +1536,9 @@ mod tests {
             .unwrap()
             .push("alpha,ghost".into());
         for (draft, expected_reason) in [
-            (changed_scenario, "is disabled"),
+            (changed_scenario, "does not list model"),
             (changed_family, "does not list model"),
-            (changed_alias, "is disabled"),
+            (changed_alias, "is not configured"),
             (new_fallback_entry, "does not list model"),
         ] {
             let mock = Mock::new(vec![
@@ -1546,8 +1563,9 @@ mod tests {
     fn target_catalog_names_unknown_provider_and_disabled_provider() {
         let catalog = TargetCatalog::from_config(&config());
         assert!(catalog.contains("alpha,one"));
-        let disabled = catalog.unavailable_error("beta,three");
-        assert!(disabled.contains("provider \"beta\" is disabled"), "{disabled}");
+        assert!(catalog.contains("beta,three"));
+        let disabled = catalog.unavailable_error("beta,ghost");
+        assert!(disabled.contains("does not list model \"ghost\""), "{disabled}");
         let missing_model = catalog.unavailable_error("alpha,ghost");
         assert!(
             missing_model.contains("does not list model \"ghost\""),

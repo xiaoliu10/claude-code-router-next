@@ -243,6 +243,40 @@ test('routing refresh invalidates a removed candidate and Escape on the trigger 
   assert.equal(field.getAttribute('aria-expanded'), 'false');
 });
 
+test('disabled routing choices stay editable and save raw targets in fallback order', async () => {
+  const h = harness(); await flush();
+  h.route.providers.push({ name: 'beta', enabled: false, models: ['three', 'four'] });
+  h.route.routes[0].fallback = ['alpha,two'];
+  h.id('tab-routing').click(); await flush();
+  const card = h.id('routing-body').children[0];
+  const add = card.querySelector('.fallback-add');
+  function choose(field, value) {
+    field.click();
+    const option = field.parentNode.querySelectorAll('.model-picker-option').find(o => o.textContent.startsWith(value));
+    assert.match(option.textContent, /已禁用.*跳过/);
+    option.click();
+    assert.equal(field.value, value);
+    assert.match(field.parentNode.querySelector('.route-disabled-hint').textContent, /已禁用.*跳过/);
+  }
+  const target = card.querySelector('.route-input');
+  choose(target, 'beta,three');
+  choose(add.querySelector('input'), 'beta,four');
+  add.querySelector('button').click();
+  assert.ok(add.querySelector('.route-disabled-hint').hidden);
+  card.querySelectorAll('.fallback-item')[1].querySelector('button').click();
+  assert.match(card.querySelector('.fallback-name').textContent, /beta,four.*已禁用.*跳过/);
+  card.querySelector('.route-save').click(); await flush();
+  const saved = h.calls.find(c => c.cmd === 'routing_save').args.change;
+  assert.equal(saved.target, 'beta,three');
+  assert.deepEqual(Array.from(saved.fallback), ['beta,four', 'alpha,two']);
+  h.route.providers[1].enabled = true; h.route.revision = '3';
+  h.id('routing-refresh').click(); await flush();
+  assert.equal(target.value, 'beta,three');
+  assert.ok(target.parentNode.querySelector('.route-disabled-hint').hidden);
+  assert.equal(card.querySelector('.fallback-name').textContent, 'beta,four');
+  assert.equal(h.calls.filter(c => c.cmd === 'routing_save').length, 1);
+});
+
 test('interaction: fallback add fires once, keyboard add, move/remove and explicit save', async () => {
   const h = harness(); await flush(); h.id('tab-routing').click(); await flush();
   const card = h.id('routing-body').children[0];
@@ -379,8 +413,8 @@ test('interaction: explicit unknown input stays unavailable while an older zero-
   assert.equal(cell('缓存命中率').textContent, '—');
   assert.equal(body.querySelector('.usage-hbar-total').textContent, '—');
   const rows = recordsCard(body).querySelector('tbody').children;
-  assert.equal(rows[0].children[4].textContent, '—');
-  assert.equal(rows[1].children[4].textContent, '100');
+  assert.equal(rows[0].children[5].textContent, '—');
+  assert.equal(rows[1].children[5].textContent, '100');
 });
 
 test('interaction: mixed weekly usage shows matched inputs, outputs and reads with coverage', async () => {
@@ -394,8 +428,13 @@ test('interaction: mixed weekly usage shows matched inputs, outputs and reads wi
   const value = label => body.querySelectorAll('.usage-cell').find(c => c.textContent.includes(label)).querySelector('.usage-num').textContent;
   assert.equal(value('总 tokens（部分记录）'), '224');
   assert.equal(value('缓存命中率（部分记录）'), '75.0%');
-  assert.equal(value('缓存读'), '500');
-  assert.equal(value('输出 tokens'), '75');
+  // The whole summary card shares the covered subset's scope; the note keeps
+  // the full-window cache reads visible for orientation.
+  assert.equal(value('缓存读（部分记录）'), '150');
+  assert.equal(value('输出 tokens（部分记录）'), '24');
+  // Legacy gateway payload without covered cache writes: honest dash.
+  assert.equal(value('缓存写（部分记录）'), '—');
+  assert.match(body.textContent, /全部成功请求的缓存读为 500/);
 });
 
 test('interaction: fail-closed provider rows render the covered subset with a marker and note', async () => {
@@ -464,8 +503,8 @@ test('interaction: ambiguous legacy cache leaves derived totals, inputs and hit 
   assert.equal(cell('缓存读').textContent, '50');
   assert.equal(body.querySelector('.usage-hbar-total').textContent, '—');
   const rows = recordsCard(body).querySelector('tbody').children;
-  assert.equal(rows[0].children[4].textContent, '—');
-  assert.equal(rows[1].children[4].textContent, '130');
+  assert.equal(rows[0].children[5].textContent, '—');
+  assert.equal(rows[1].children[5].textContent, '130');
 });
 
 test('interaction: restore is local confirmation then single individual IPC; usage uses safe text', async () => {
@@ -488,7 +527,7 @@ test('interaction: restore is local confirmation then single individual IPC; usa
 const recordFixture = (i, extra = {}) => ({
   timestamp: '2026-11-17T09:05:03Z', provider: '<img src=x onerror=alert(1)>',
   model: '<b>bold</b>-model', originalModel: null, upstreamModel: null,
-  clientType: 'claude-code', scenarioType: 'default',
+  modelFamily: 'opus', clientType: 'claude-code', scenarioType: 'default',
   inputTokens: 10 + i, outputTokens: 5 + i, cacheReadTokens: 0, cacheWriteTokens: 0,
   ttftMs: 300 + i, tokensPerSecond: 12.5, durationMs: 1500 + i,
   status: 'success', usageEstimated: false, errorMessage: null,
@@ -505,6 +544,9 @@ function recordsHarness() {
   // Route hops on row 1: the route cell must render the full chain as text.
   all[1].originalModel = 'orig-model';
   all[1].upstreamModel = 'up-model';
+  // Legacy gateway payload without modelFamily: the route cell falls back to
+  // the scenario tag alone.
+  all[2].modelFamily = null;
   return harness({ usage_records: args => {
     const page = Math.max(1, args.page || 1);
     const size = Math.min(50, Math.max(1, args.pageSize || 20));
@@ -542,6 +584,34 @@ test('interaction: opening usage loads the seven-day chart and matching records 
   const dateTable = h.id('usage-body').querySelectorAll('.usage-card').find(n => n.textContent.includes('按日期'));
   assert.match(dateTable.querySelector('tbody').textContent, /2026-09-01/);
   assert.deepEqual(plain(h.calls.filter(c => c.cmd === 'usage_records').at(-1).args), { period: 'all', page: 1, pageSize: 20 });
+});
+
+test('interaction: route filter narrows by requested-route prefix on both panels', async () => {
+  const h = harness({
+    usage_snapshot: ({ period, filters }) => ({
+      period,
+      filterOptions: filters ? { originalModels: ['ccr-sonnet'] } : { clients: ['pi'], providers: ['a'], models: ['m'], originalModels: ['ccr-sonnet', 'ccr-opus'] },
+      totalRequests: filters ? 2 : 45, updatedAt: 1, byDay: [],
+    }),
+    usage_records: ({ period, page, filters }) => ({
+      period, page, total: filters ? 2 : 45,
+      records: filters ? [{ timestamp: '2026-12-15T10:00:00Z', provider: 'a', originalModel: 'ccr-sonnet', model: 'm', upstreamModel: null, modelFamily: 'sonnet', scenarioType: 'default', clientType: 'pi', inputTokens: 1, effectiveInputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, ttftMs: 1, tokensPerSecond: null, durationMs: 2, status: 'success', usageEstimated: false, errorMessage: null }] : [],
+    }),
+  });
+  await openUsage(h);
+  const route = h.id('usage-filters').querySelectorAll('select')[3];
+  assert.deepEqual(route.children.map(o => o.textContent), ['全部', 'ccr-sonnet', 'ccr-opus']);
+  route.value = 'ccr-sonnet'; route.fire('change'); await flush();
+  const lastRec = plain(h.calls.filter(c => c.cmd === 'usage_records').at(-1).args);
+  assert.deepEqual(lastRec, { period: '7d', page: 1, pageSize: 20, filters: { route: 'ccr-sonnet' } });
+  const lastSnap = plain(h.calls.filter(c => c.cmd === 'usage_snapshot' && !c.args.trend && c.args.filters).at(-1).args);
+  assert.deepEqual(lastSnap, { period: '7d', filters: { route: 'ccr-sonnet' } });
+  // A kept value stays selectable even when a later period drops it.
+  route.value = 'ccr-sonnet';
+  const clear = h.id('usage-clear-filters');
+  assert.equal(clear.disabled, false);
+  clear.click(); await flush();
+  assert.deepEqual(plain(h.calls.filter(c => c.cmd === 'usage_records').at(-1).args), { period: '7d', page: 1, pageSize: 20 });
 });
 
 test('interaction: combine, remove and clear usage filters across paging, polling and periods', async () => {
@@ -798,23 +868,32 @@ test('interaction: records table never echoes responseBody/sessionId and keeps X
   const successCell = statusCells.find(td => td.querySelector('.record-dot').getAttribute('data-tone') === 'ok');
   assert.equal(successCell.title, '成功');
   const estimatedRow = rows[3];
-  assert.match(estimatedRow.children[4].textContent, /^\d/);
   assert.match(estimatedRow.children[5].textContent, /^\d/);
-  assert.match(estimatedRow.children[4].title, /^\d/);
-  // Route column: header renamed, full originalModel/routed chain rendered as text (no truncation).
+  assert.match(estimatedRow.children[6].textContent, /^\d/);
+  assert.match(estimatedRow.children[5].title, /^\d/);
+  // Model column: header + full originalModel/routed chain rendered as text
+  // (no truncation). Route column: family/scenario tag only, mirroring the
+  // Web usage table.
   const headerCells = recordsCard(body).querySelectorAll('th');
-  assert.equal(headerCells.length, 12);
-  assert.equal(headerCells[2].textContent, '路由');
+  assert.equal(headerCells.length, 13);
+  assert.equal(headerCells[2].textContent, '模型');
+  assert.equal(headerCells[3].textContent, '路由');
   const modelCell = rows[0].children[2];
   assert.equal(modelCell.className.includes('cell-route'), true);
   assert.equal(modelCell.className.includes('cell-truncate'), false);
   assert.equal(modelCell.textContent, '<b>bold</b>-model');
   assert.equal(modelCell.title, '<b>bold</b>-model');
-  // A record with hops renders the full originalModel → model → upstreamModel chain.
+  const routeCell = rows[0].children[3];
+  assert.equal(routeCell.textContent, 'opus/default');
+  // A record with hops renders the full originalModel → model → upstreamModel chain
+  // in the MODEL column; the route column stays the tag.
   const routedCell = rows[1].children[2];
   assert.equal(routedCell.className.includes('cell-route'), true);
   assert.equal(routedCell.textContent, 'orig-model → <b>bold</b>-model → up-model');
   assert.equal(routedCell.title, routedCell.textContent);
+  assert.equal(rows[1].children[3].textContent, 'opus/default');
+  // Legacy row without modelFamily renders the scenario tag alone.
+  assert.equal(rows[2].children[3].textContent, 'default');
 });
 
 test('interaction: records empty period shows the shared empty note and disables both pager buttons', async () => {
@@ -1061,6 +1140,69 @@ test('interaction: reload toast auto-hides after 5s and stale timers never hide 
   timers[1].fn();
   assert.equal(h.id('service-reload-msg').hidden, true);
   assert.equal(h.calls.filter(c => c.cmd === 'config_reload').length, 2);
+});
+
+test('CNY balance meter uses remaining yuan on full and single-card refresh', async () => {
+  let remaining = 48.04;
+  const resetAt = new Date(2099, 10, 1, 8).toISOString();
+  const h = harness({ quota_snapshot: () => ({ online: true, providers: [{ name: 'custom-name', status: 'ready',
+    windows: [{ label: '余额', isBalance: true, unit: 'CNY', limit: 100, remaining, resetAt }],
+  }] }) });
+  await flush();
+  const card = h.id('list').querySelector('.card');
+  function check(width, level) {
+    const meter = card.querySelector('progress');
+    const amount = card.querySelector('.window-pct');
+    assert.equal(meter.getAttribute('max'), '100');
+    assert.ok(Math.abs(Number(meter.value) - width) < 1e-8);
+    assert.equal(meter.dataset.level, level);
+    assert.equal(amount.dataset.level, level);
+    assert.equal(amount.textContent, `¥${remaining.toFixed(2)}`);
+    assert.equal(meter.getAttribute('aria-label'), '余额');
+    assert.equal(meter.getAttribute('aria-valuetext'), amount.textContent);
+    assert.match(card.querySelector('.window-meta').textContent, /重置 11月1日 08:00/);
+    assert.doesNotMatch(card.querySelector('.window').textContent, /已用|总额度|%/);
+  }
+  check(96.08, 'balance-warn');
+  for (const [value, width, level] of [
+    [-2, 0, 'balance-low'], [0, 0, 'balance-low'], [9.99, 19.98, 'balance-low'],
+    [10, 20, 'balance-warn'], [49.99, 99.98, 'balance-warn'],
+    [50, 100, 'balance-ok'], [73, 100, 'balance-ok'],
+  ]) {
+    remaining = value;
+    card.querySelector('.card-refresh').click(); await flush();
+    check(width, level);
+  }
+  remaining = null;
+  h.id('refresh-all').click(); await flush();
+  assert.equal(card.querySelector('progress'), null);
+  assert.match(card.textContent, /总额度 100 CNY/);
+  assert.doesNotMatch(card.textContent, /¥/);
+});
+
+test('legacy totals, foreign currency, key budgets and ordinary usage never opt into yuan meters by label', async () => {
+  const legacy = { label: '余额', unit: 'CNY', limit: 48.04 };
+  const windows = [
+    legacy,
+    { ...legacy, isBalance: true, remaining: '48.04' },
+    { ...legacy, isBalance: true, remaining: NaN },
+    { ...legacy, isBalance: true, remaining: 48.04, unit: 'USD' },
+    { ...legacy, isBalance: 'true', limit: 100, used: 96, remaining: 4 },
+    { label: 'Key 预算', unit: '元', limit: 100, used: 20, remaining: 80 },
+    { label: '余额', unit: '%', limit: 100, used: 91, remaining: 9 },
+  ];
+  const h = harness({ quota_snapshot: () => ({ online: true, providers: [{ name: 'DeepSeek', status: 'ready', windows }] }) });
+  await flush();
+  const rows = h.id('list').querySelectorAll('.window');
+  assert.equal(rows.length, windows.length);
+  for (const row of rows.slice(0, 3)) assert.equal(row.querySelector('progress'), null);
+  assert.match(rows[0].textContent, /总额度 48.04 CNY/);
+  assert.match(rows[3].textContent, /48.04 USD/);
+  assert.doesNotMatch(h.id('list').textContent, /¥/);
+  assert.deepEqual(rows.slice(3).map(row => row.querySelector('progress').dataset.level), ['normal', 'high', 'normal', 'high']);
+  assert.equal(rows[4].querySelector('progress').getAttribute('aria-label'), '余额 已用');
+  assert.equal(rows[5].querySelector('.window-pct').textContent, '20%');
+  assert.equal(rows[6].querySelector('.window-pct').textContent, '91%');
 });
 
 test('Step Plan card preserves exact Credit and replaces account data on each refresh', async () => {

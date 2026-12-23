@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { usageDateRange, type UsageRange } from "@/utils/usageDateRange";
-import { displayedSummaryTotal, displayedUsageTotal, isSummaryTotalPartial, partialSummary, usageTokens } from "@/utils/usageTokens";
+import { buildUsageChartSeries, displayedSummaryTotal, isBreakdownPartial, isSummaryTotalPartial, partialSummary, usageTokens, type ChartSeriesEntry, type ChartUnit } from "@/utils/usageTokens";
 import { api } from "@/lib/api";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -63,8 +63,14 @@ interface ModelDayData {
   inputTokens: number;
   effectiveInputTokens?: number | null;
   outputTokens: number;
-  cacheReadInputTokens?: number;
-  cacheCreationInputTokens?: number;
+  cacheReadInputTokens?: number | null;
+  cacheCreationInputTokens?: number | null;
+  /** Denominator for the covered-subset note; absent on older gateways. */
+  successCount?: number;
+  coveredRequests?: number;
+  coveredInputTokens?: number;
+  coveredOutputTokens?: number;
+  coveredCacheReadTokens?: number;
 }
 
 export interface UsageSummary {
@@ -80,6 +86,7 @@ export interface UsageSummary {
   totalCacheCreationInputTokens: number;
   avgTtft: number | null;
   avgTokensPerSecond: number | null;
+  byOriginalModel?: Record<string, ModelDayData>;
   byModel: Record<string, ModelDayData>;
   byProvider: Record<string, ModelDayData>;
   byScenario: Record<string, ModelDayData>;
@@ -167,6 +174,10 @@ export function UsageSummaryCards({ summary }: { summary: UsageSummary }) {
   // is not (its denominator is the effective input, which is exactly
   // what is null in those windows).
   const displayedRate = partial ? partial.hitRate : tokens.hitRate;
+  const inputDisplay = partial ? partial.cacheMissInput : (tokens.cacheMissInput ?? summary.totalInputTokens);
+  const outputDisplay = partial ? partial.output : summary.totalOutputTokens;
+  const cacheReadDisplay = partial ? partial.cacheRead : (summary.totalCacheReadInputTokens || 0);
+  const cacheWriteDisplay = partial ? partial.cacheWrite : (summary.totalCacheCreationInputTokens || 0);
   const coverage = partial && (partial.requests !== null
     ? t("usage.covered_requests", { count: partial.requests, total: summary.successCount })
     : t("usage.covered_dates", { dates: partial.days.join(", ") }));
@@ -183,25 +194,25 @@ export function UsageSummaryCards({ summary }: { summary: UsageSummary }) {
         </div>
         <div className="text-xs text-gray-500">{t("usage.success_rate")}</div>
       </div>
-      <div className="rounded-lg border bg-green-50 p-2 text-center">
-        <div className="text-lg font-bold text-green-600">{formatTokens(tokens.cacheMissInput ?? summary.totalInputTokens)}</div>
-        <div className="text-xs text-gray-500">{t(tokens.cacheMissInput === null ? "usage.reported_input" : "usage.total_input_tokens")}</div>
+      <div className="rounded-lg border bg-green-50 p-2 text-center" title={partial ? coverage || undefined : undefined}>
+        <div className="text-lg font-bold text-green-600">{formatTokens(inputDisplay ?? 0)}{partial ? " *" : ""}</div>
+        <div className="text-xs text-gray-500">{t(partial ? "usage.total_input_tokens_partial" : tokens.cacheMissInput === null ? "usage.reported_input" : "usage.total_input_tokens")}</div>
       </div>
-      <div className="rounded-lg border bg-yellow-50 p-2 text-center">
-        <div className="text-lg font-bold text-yellow-600">{formatTokens(summary.totalOutputTokens)}</div>
-        <div className="text-xs text-gray-500">{t("usage.total_output_tokens")}</div>
+      <div className="rounded-lg border bg-yellow-50 p-2 text-center" title={partial ? coverage || undefined : undefined}>
+        <div className="text-lg font-bold text-yellow-600">{formatTokens(outputDisplay ?? 0)}{partial ? " *" : ""}</div>
+        <div className="text-xs text-gray-500">{t(partial ? "usage.total_output_tokens_partial" : "usage.total_output_tokens")}</div>
       </div>
       <div className="rounded-lg border bg-indigo-50 p-2 text-center" title={totalIsPartial ? coverage || undefined : undefined}>
         <div className="text-lg font-bold text-indigo-600">{formatTokens(displayedTotal)}{totalIsPartial ? " *" : ""}</div>
         <div className="text-xs text-gray-500">{t(totalIsPartial ? "usage.total_tokens_partial" : "usage.total_tokens")}</div>
       </div>
-      <div className="rounded-lg border bg-emerald-50 p-2 text-center">
-        <div className="text-lg font-bold text-emerald-600">{formatTokens(summary.totalCacheReadInputTokens || 0)}</div>
-        <div className="text-xs text-gray-500">{t("usage.cache_read")}</div>
+      <div className="rounded-lg border bg-emerald-50 p-2 text-center" title={partial ? coverage || undefined : undefined}>
+        <div className="text-lg font-bold text-emerald-600">{formatTokens(cacheReadDisplay ?? 0)}{partial ? " *" : ""}</div>
+        <div className="text-xs text-gray-500">{t(partial ? "usage.cache_read_partial" : "usage.cache_read")}</div>
       </div>
-      <div className="rounded-lg border bg-teal-50 p-2 text-center">
-        <div className="text-lg font-bold text-teal-600">{formatTokens(summary.totalCacheCreationInputTokens || 0)}</div>
-        <div className="text-xs text-gray-500">{t("usage.cache_creation")}</div>
+      <div className="rounded-lg border bg-teal-50 p-2 text-center" title={partial ? coverage || undefined : undefined}>
+        <div className="text-lg font-bold text-teal-600">{cacheWriteDisplay === null ? "—" : formatTokens(cacheWriteDisplay)}{partial && cacheWriteDisplay !== null ? " *" : ""}</div>
+        <div className="text-xs text-gray-500">{t(partial ? "usage.cache_creation_partial" : "usage.cache_creation")}</div>
       </div>
       <div className="rounded-lg border bg-cyan-50 p-2 text-center" title={coverage || undefined}>
         <div className="text-lg font-bold text-cyan-600">
@@ -217,8 +228,177 @@ export function UsageSummaryCards({ summary }: { summary: UsageSummary }) {
         <div className="text-lg font-bold text-pink-600">{formatSpeed(summary.avgTokensPerSecond)}</div>
         <div className="text-xs text-gray-500">{t("usage.avg_speed")}</div>
       </div>
+      {partial && (
+        <p className="col-span-full text-xs text-gray-500">
+          {t("usage.partial_full_note", { count: partial.requests ?? partial.days.length, total: summary.successCount, cacheRead: formatTokens(summary.totalCacheReadInputTokens || 0) })}
+        </p>
+      )}
       <p className="col-span-full text-xs text-gray-500">{t("usage.token_accounting")}</p>
     </div>
+  );
+}
+
+/**
+ * Names the unit a fallback chart is actually drawn in, so its tooltip can
+ * state it instead of implying the bucket's own caliber. The total caliber needs
+ * no row: the tooltip's Total Tokens line already is the bar value.
+ */
+const CHART_VALUE_UNIT_KEY: Record<Exclude<ChartUnit, "total">, string> = {
+  output: "usage.output_tokens",
+  "cache-read-plus-output": "usage.unit_cache_read_plus_output",
+};
+
+/**
+ * Tooltip body for one chart bucket, shared by the daily and the model chart.
+ *
+ * Two different quantities can appear here and they must not be conflated:
+ * the bucket's own breakdown (which may be a covered subset, hence "*") and the
+ * chart value behind the bar / ranking width (always a COMPLETE raw figure in
+ * a fallback chart, so it is never marked).
+ */
+function UsageChartBreakdown({ title, entry, unit, requests }: {
+  title: string;
+  entry: ChartSeriesEntry;
+  unit: ChartUnit;
+  requests?: number | null;
+}) {
+  const { t } = useTranslation();
+  const { breakdown } = entry;
+  // Derived from the caliber alone: exact and historical figures are complete,
+  // and a bucket that lost only its input still reports complete cache reads
+  // and output, so none of those may be labelled partial.
+  const mark = isBreakdownPartial(breakdown) ? " *" : "";
+  return (
+    <>
+      <div className="font-medium mb-1">{title}</div>
+      {requests != null && <div>{t("usage.requests")}: {requests}</div>}
+      {unit !== "total" && (
+        <div className="mb-1 border-b pb-1 text-gray-300">
+          {t("usage.chart_value", { unit: t(CHART_VALUE_UNIT_KEY[unit]) })}: {formatTokens(entry.chartValue)}
+        </div>
+      )}
+      <div>{t("usage.input_tokens")}: {formatTokens(breakdown.cacheMissInput)}{mark}</div>
+      <div>{t("usage.cache_read")}: {formatTokens(breakdown.cacheRead)}{mark}</div>
+      <div>{t("usage.output_tokens")}: {formatTokens(breakdown.output)}{mark}</div>
+      {mark && (
+        <div className="text-gray-400">
+          {breakdown.coverage
+            ? t("usage.covered_requests", { count: breakdown.coverage.requests, total: breakdown.coverage.total })
+            // No denominator from this gateway: still say the marked rows are a
+            // subset rather than dropping the only honest qualifier we have.
+            : t("usage.covered_subset_only")}
+        </div>
+      )}
+      <div className="font-medium border-t mt-1 pt-1">{t("usage.total_tokens")}: {formatTokens(breakdown.total)}{mark}</div>
+    </>
+  );
+}
+
+/**
+ * The daily and model charts. `view` is a prop (not internal state) so both
+ * charts can be rendered and asserted independently of the toggle.
+ */
+export function UsageCharts({ summary, view, modelLimit }: {
+  summary: UsageSummary;
+  view: "daily" | "model";
+  modelLimit: number;
+}) {
+  const { t } = useTranslation();
+
+  if (view === "daily") {
+    const { series, unit } = buildUsageChartSeries(summary.byDay ?? {});
+    if (!series.length) return null;
+    const maxDailyTokens = Math.max(1, ...series.map(entry => entry.chartValue ?? 0));
+    return (
+      <div className="mb-3">
+        <div className="flex items-center gap-1 text-xs text-gray-500 mb-1">
+          <span>{t(unit === "total" ? "usage.total_tokens" : "usage.output_tokens")}</span>
+        </div>
+        <div className="flex items-end gap-1 h-14">
+          {series.map(entry => {
+            const amount = entry.chartValue ?? 0;
+            const height = amount > 0 ? Math.max(4, (amount / maxDailyTokens) * 100) : 0;
+            return (
+              <Tooltip key={entry.key}>
+                <TooltipTrigger asChild>
+                  <div className="flex-1 h-full flex items-end cursor-pointer">
+                    <div className="w-full bg-blue-400 rounded-t hover:bg-blue-500 transition-colors" style={{ height: `${height}%` }} />
+                  </div>
+                </TooltipTrigger>
+                <TooltipContent side="top" className="text-xs">
+                  <UsageChartBreakdown title={entry.key} entry={entry} unit={unit} />
+                </TooltipContent>
+              </Tooltip>
+            );
+          })}
+        </div>
+        <div className="flex gap-1 mt-0.5">
+          {series.map(entry => (
+            <div key={entry.key} className="flex-1 text-center text-[8px] text-gray-400">
+              {entry.key.slice(5)}
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  // The model chart keeps its historical raw caliber on fallback, which is what
+  // the "recorded model ranking" label describes.
+  const { series, unit } = buildUsageChartSeries(summary.byModel ?? {}, "cache-read-plus-output");
+  const ranked = series
+    // An unmeasurable bucket ranks last but still renders, with a dash label.
+    .sort((a, b) => (b.chartValue ?? 0) - (a.chartValue ?? 0))
+    .slice(0, modelLimit);
+  const maxModelTokens = Math.max(1, ...ranked.map(entry => entry.chartValue ?? 0));
+  return (
+    <section className="mb-4">
+      <h2 className="mb-2 text-sm font-semibold text-gray-700">
+        {t(unit === "total" ? "usage.total_tokens" : "usage.recorded_model_ranking")}
+      </h2>
+      {ranked.length > 0 ? (
+        <div className="space-y-2">
+          {ranked.map(entry => {
+            const width = entry.chartValue ? (entry.chartValue / maxModelTokens) * 100 : 0;
+            // Only a bar drawn in total caliber can be a covered subset; the raw
+            // fallback figure is complete, so marking it would be a false claim.
+            const mark = unit === "total" && isBreakdownPartial(entry.breakdown) ? " *" : "";
+            const model = entry.key;
+            const displayModel = model.length > 30 ? model.slice(0, 30) + '...' : model;
+            return (
+              <Tooltip key={model}>
+                <TooltipTrigger asChild>
+                  <div className="flex items-center gap-3 cursor-pointer group">
+                    <div className="w-[180px] text-sm text-gray-700 truncate font-medium group-hover:text-gray-900" title={model}>
+                      {displayModel}
+                    </div>
+                    <div className="flex-1 h-7 bg-gray-100 rounded overflow-hidden flex">
+                      <div
+                        className="h-full bg-blue-400 group-hover:bg-blue-500 transition-colors rounded"
+                        style={{ width: `${width}%` }}
+                      />
+                    </div>
+                    <div className="w-[70px] text-sm text-gray-500 text-right" title={entry.chartValue?.toLocaleString()}>
+                      {formatTokens(entry.chartValue)}{mark}
+                    </div>
+                  </div>
+                </TooltipTrigger>
+                <TooltipContent side="top" className="text-xs">
+                  <UsageChartBreakdown
+                    title={model}
+                    entry={entry}
+                    unit={unit}
+                    requests={summary.byModel[model]?.count}
+                  />
+                </TooltipContent>
+              </Tooltip>
+            );
+          })}
+        </div>
+      ) : (
+        <p className="text-sm text-gray-500">{t("usage.no_model_data")}</p>
+      )}
+    </section>
   );
 }
 
@@ -241,12 +421,13 @@ export function UsageStats() {
   const [selection, setSelection] = useState<UsageRange>(DEFAULT_RANGE_HOURS);
   const { startDate, endDate } = usageDateRange(selection);
   const [filterModel, setFilterModel] = useState("");
+  const [filterRoute, setFilterRoute] = useState("");
   const [filterProvider, setFilterProvider] = useState("");
   const [filterScenario, setFilterScenario] = useState("");
   const [filterClient, setFilterClient] = useState("");
   const [filterStatus, setFilterStatus] = useState<"success" | "error" | "">("");
 
-  const queryKey = JSON.stringify([page, selection, filterModel, filterProvider, filterScenario, filterClient, filterStatus]);
+  const queryKey = JSON.stringify([page, selection, filterModel, filterRoute, filterProvider, filterScenario, filterClient, filterStatus]);
   const currentPage = resultPage?.key === queryKey ? resultPage : null;
   const summary = currentPage?.summary;
   const records = currentPage?.records ?? [];
@@ -268,6 +449,7 @@ export function UsageStats() {
       if (range.start) params.startDate = range.start;
       if (range.end) params.endDate = range.end;
       if (filterModel) params.model = filterModel;
+      if (filterRoute) params.route = filterRoute;
       if (filterProvider) params.provider = filterProvider;
       if (filterScenario) params.scenario = filterScenario;
       if (filterClient) params.clientType = filterClient;
@@ -283,7 +465,7 @@ export function UsageStats() {
     } finally {
       if (generation === generationRef.current) setLoading(false);
     }
-  }, [queryKey, page, selection, filterModel, filterProvider, filterScenario, filterClient, filterStatus]);
+  }, [queryKey, page, selection, filterModel, filterRoute, filterProvider, filterScenario, filterClient, filterStatus]);
 
   // Serial, queue-style auto refresh:
   // - at most one /api/usage request in flight at a time;
@@ -362,30 +544,10 @@ export function UsageStats() {
 
   // Extract unique values from summary for filter dropdowns
   const models = summary ? Object.keys(summary.byModel) : [];
+  const routes = summary ? Object.keys(summary.byOriginalModel || {}) : [];
   const providers = summary ? Object.keys(summary.byProvider) : [];
   const scenarios = summary ? Object.keys(summary.byScenario) : [];
   const clients = summary?.byClient ? Object.keys(summary.byClient) : [];
-
-  // Daily chart data (respect the selected date range)
-  const dailyData = summary?.byDay ? Object.entries(summary.byDay)
-    .sort(([a], [b]) => a.localeCompare(b))
-    : [];
-  // Keep a single unit within each chart when historical totals are unknown.
-  const dailyUsesOutput = dailyData.some(([, d]) => displayedUsageTotal(d) === null);
-  const maxDailyTokens = Math.max(1, ...dailyData.map(([, d]) =>
-    dailyUsesOutput ? d.outputTokens : displayedUsageTotal(d)!
-  ));
-  const modelUsesRecorded = Object.values(summary?.byModel ?? {}).some(d => displayedUsageTotal(d) === null);
-
-  const modelData = Object.entries(summary?.byModel ?? {})
-    .map(([model, data]) => {
-      const { cacheMissInput } = usageTokens(data);
-      const total = displayedUsageTotal(data);
-      return { model, data, cacheMissInput, total, chartTokens: modelUsesRecorded ? (data.cacheReadInputTokens ?? 0) + data.outputTokens : total! };
-    })
-    .sort((a, b) => b.chartTokens - a.chartTokens)
-    .slice(0, modelLimit);
-  const maxModelTokens = Math.max(1, ...modelData.map(p => p.chartTokens));
 
   return (
     <TooltipProvider>
@@ -468,6 +630,15 @@ export function UsageStats() {
               {models.filter(Boolean).map((m) => <SelectItem key={m} value={m}>{m}</SelectItem>)}
             </SelectContent>
           </Select>
+          <Select value={filterRoute || "__all__"} onValueChange={(v) => { setFilterRoute(v === "__all__" ? "" : v); setPage(1); }}>
+            <SelectTrigger className="h-8 text-xs w-[130px] bg-white shadow-sm">
+              <SelectValue placeholder={t("usage.route")} />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="__all__">{t("usage.route")}: {t("usage.all")}</SelectItem>
+              {routes.filter(Boolean).map((r) => <SelectItem key={r} value={r}>{r}</SelectItem>)}
+            </SelectContent>
+          </Select>
           <Select value={filterScenario || "__all__"} onValueChange={(v) => { setFilterScenario(v === "__all__" ? "" : v); setPage(1); }}>
             <SelectTrigger className="h-8 text-xs w-[120px] bg-white shadow-sm">
               <SelectValue placeholder={t("usage.scenario")} />
@@ -533,88 +704,7 @@ export function UsageStats() {
               </select>
             )}
           </div>
-          {chartView === "daily" && dailyData.length > 0 && (
-            <div className="mb-3">
-              <div className="flex items-center gap-1 text-xs text-gray-500 mb-1">
-                <span>{t(dailyUsesOutput ? "usage.output_tokens" : "usage.total_tokens")}</span>
-              </div>
-              <div className="flex items-end gap-1 h-14">
-                {dailyData.map(([day, data]) => {
-                  const { cacheMissInput } = usageTokens(data);
-                  const total = displayedUsageTotal(data);
-                  const amount = dailyUsesOutput ? data.outputTokens : total!;
-                  const height = amount > 0 ? Math.max(4, (amount / maxDailyTokens) * 100) : 0;
-                  return (
-                    <Tooltip key={day}>
-                      <TooltipTrigger asChild>
-                        <div className="flex-1 h-full flex items-end cursor-pointer">
-                          <div className="w-full bg-blue-400 rounded-t hover:bg-blue-500 transition-colors" style={{ height: `${height}%` }} />
-                        </div>
-                      </TooltipTrigger>
-                      <TooltipContent side="top" className="text-xs">
-                        <div className="font-medium mb-1">{day}</div>
-                        <div>{t("usage.input_tokens")}: {formatTokens(cacheMissInput)}</div>
-                        <div>{t("usage.cache_read")}: {formatTokens(data.cacheReadInputTokens ?? 0)}</div>
-                        <div>{t("usage.output_tokens")}: {formatTokens(data.outputTokens)}</div>
-                        <div className="font-medium border-t mt-1 pt-1">{t("usage.total_tokens")}: {formatTokens(total)}</div>
-                      </TooltipContent>
-                    </Tooltip>
-                  );
-                })}
-              </div>
-              <div className="flex gap-1 mt-0.5">
-                {dailyData.map(([day]) => (
-                  <div key={day} className="flex-1 text-center text-[8px] text-gray-400">
-                    {day.slice(5)}
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {chartView === "model" && summary && (
-            <section className="mb-4">
-              <h2 className="mb-2 text-sm font-semibold text-gray-700">{t(modelUsesRecorded ? "usage.recorded_model_ranking" : "usage.total_tokens")}</h2>
-              {modelData.length > 0 ? (
-                <div className="space-y-2">
-                  {modelData.map(({ model, data, cacheMissInput, total, chartTokens }) => {
-                    const width = chartTokens > 0 ? (chartTokens / maxModelTokens) * 100 : 0;
-                    const displayModel = model.length > 30 ? model.slice(0, 30) + '...' : model;
-                    return (
-                      <Tooltip key={model}>
-                        <TooltipTrigger asChild>
-                          <div className="flex items-center gap-3 cursor-pointer group">
-                            <div className="w-[180px] text-sm text-gray-700 truncate font-medium group-hover:text-gray-900" title={model}>
-                              {displayModel}
-                            </div>
-                            <div className="flex-1 h-7 bg-gray-100 rounded overflow-hidden flex">
-                              <div
-                                className="h-full bg-blue-400 group-hover:bg-blue-500 transition-colors rounded"
-                                style={{ width: `${width}%` }}
-                              />
-                            </div>
-                            <div className="w-[70px] text-sm text-gray-500 text-right" title={chartTokens.toLocaleString()}>
-                              {formatTokens(chartTokens)}
-                            </div>
-                          </div>
-                        </TooltipTrigger>
-                        <TooltipContent side="top" className="text-xs">
-                          <div className="font-medium mb-1">{model}</div>
-                          <div>{t("usage.requests")}: {data.count}</div>
-                          <div>{t("usage.input_tokens")}: {formatTokens(cacheMissInput)}</div>
-                          <div>{t("usage.cache_read")}: {formatTokens(data.cacheReadInputTokens ?? 0)}</div>
-                          <div>{t("usage.output_tokens")}: {formatTokens(data.outputTokens)}</div>
-                          <div className="font-medium border-t mt-1 pt-1">{t("usage.total_tokens")}: {formatTokens(total)}</div>
-                        </TooltipContent>
-                      </Tooltip>
-                    );
-                  })}
-                </div>
-              ) : (
-                <p className="text-sm text-gray-500">{t("usage.no_model_data")}</p>
-              )}
-            </section>
-          )}
+          {summary && <UsageCharts summary={summary} view={chartView} modelLimit={modelLimit} />}
 
           <h2 className="mb-2 text-sm font-semibold text-gray-700">{t("usage.records_tab")}</h2>
           <div className="overflow-auto border rounded text-xs">

@@ -22,6 +22,11 @@ pub struct QuotaWindow {
     used: Option<f64>,
     limit: Option<f64>,
     remaining: Option<f64>,
+    // True only for a typed CNY balance (core type=balance, currency=CNY)
+    // whose remaining amount is explicit. Drives the 50-yuan meter; never
+    // inferred from the label, unit or an untyped total.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    is_balance: bool,
     unit: Option<String>,
     reset_at: Option<String>,
     // When the balance itself expires (e.g. a dedicated credit package);
@@ -759,6 +764,7 @@ fn measured(
         used,
         limit: Some(limit),
         remaining: used.map(|u| (limit - u).max(0.0)),
+        is_balance: false,
         unit,
         reset_at,
         expires_at: None,
@@ -788,7 +794,10 @@ fn project_aggregate_windows(
         .filter_map(|(index, slot)| {
             let kind = value[format!("type{slot}")].as_str();
             let period = ["5 小时", "7 天", "30 天"][index];
-            let limit = number(&value[format!("limit{slot}")]).filter(|n| *n > 0.0);
+            let cny_balance = kind == Some("balance") && value["currency"] == "CNY";
+            let limit = value[format!("limit{slot}")]
+                .as_f64()
+                .filter(|n| n.is_finite() && (cny_balance || *n > 0.0));
             let raw_reset = &value[format!("reset{slot}")];
             if ark_periods
                 && kind != Some("balance")
@@ -798,6 +807,7 @@ fn project_aggregate_windows(
                     label: period.into(),
                     used: None,
                     remaining: None,
+                    is_balance: false,
                     limit: None,
                     unit: None,
                     reset_at: None,
@@ -815,10 +825,23 @@ fn project_aggregate_windows(
                 .as_str()
                 .filter(|s| s.len() == 3 && s.bytes().all(|c| c.is_ascii_uppercase()))
                 .map(str::to_owned);
-            // Balance-only sources may synthesize used=0. Preserve the total without
-            // claiming that a full balance is available. Other finite usage is the
-            // existing aggregate contract, explicitly marked as such in the card.
             let used = number(&value[format!("used{slot}")]);
+            // Core reports DeepSeek's current balance as limit with explicit used=0.
+            // Preserve signed balances, but never infer zero spend from missing data.
+            if cny_balance {
+                let remaining = used.map(|u| limit - u).filter(|n| n.is_finite());
+                return Some(QuotaWindow {
+                    label: "余额".into(),
+                    used: None,
+                    limit: Some(limit),
+                    remaining,
+                    is_balance: true,
+                    unit,
+                    reset_at: reset(raw_reset),
+                    expires_at: None,
+                });
+            }
+            // Keep the legacy total-only projection for other currencies.
             let used = if kind == Some("balance") && used == Some(0.0) {
                 None
             } else {
@@ -1032,6 +1055,7 @@ fn qoder_windows(value: &Value) -> Option<Vec<QuotaWindow>> {
                     used: Some(used),
                     limit: Some(total),
                     remaining: Some(remaining),
+                    is_balance: false,
                     unit: Some(unit),
                     reset_at: None,
                     expires_at,
@@ -1154,6 +1178,7 @@ fn gemini_window(label: String, value: &Value) -> Option<QuotaWindow> {
         used: Some((1.0 - remaining) * 100.0),
         limit: Some(100.0),
         remaining: Some(remaining * 100.0),
+        is_balance: false,
         unit: Some("%".into()),
         reset_at: reset(&value["resetAt"]),
         expires_at: None,
@@ -1611,6 +1636,64 @@ mod tests {
         assert_eq!(rows[24].row.name, "p24");
         assert!(!rows[1].row.enabled);
     }
+    #[tokio::test]
+    async fn deepseek_cny_balance_survives_snapshot_and_card_refresh() {
+        let mock = Mock::new(
+            json!({"Providers":[{"name":"custom-name"}]}),
+            vec![(
+                "GET /api/providers/quota HTTP/1.1".into(),
+                200,
+                json!({"quotas":[{"provider":"custom-name","type7d":"balance","currency":"CNY",
+                    "limit7d":48.04,"used7d":0,"limit5h":100,"used5h":96,"type5h":"rateLimit"}]}),
+            )],
+        );
+        let service = QuotaService::new(Some(mock.client.clone()));
+        for target in [None, Some("custom-name".into())] {
+            service.cache.lock().await.attempts.clear();
+            let snapshot = service.snapshot(target).await.unwrap();
+            let row = &snapshot.providers[0];
+            assert_eq!(row.status, QuotaStatus::Ready);
+            let windows = serde_json::to_value(&row.windows).unwrap();
+            assert!(windows[0].get("isBalance").is_none());
+            assert_eq!(windows[0]["remaining"], 4.0);
+            assert_eq!(windows[1]["isBalance"], true);
+            assert_eq!(windows[1]["remaining"], 48.04);
+            assert_eq!(windows[1]["unit"], "CNY");
+        }
+        mock.finish().await;
+    }
+
+    #[test]
+    fn cny_balance_preserves_signed_amounts_and_requires_explicit_numbers() {
+        for (limit, used, expected) in [
+            (-2.0, 0.0, -2.0),
+            (0.0, 0.0, 0.0),
+            (50.0, 52.0, -2.0),
+            (60.0, 50.0, 10.0),
+            (75.0, 25.0, 50.0),
+            (100.0, 0.0, 100.0),
+        ] {
+            let row = json!({"type7d":"balance","currency":"CNY","limit7d":limit,"used7d":used});
+            let windows = aggregate_windows(&row, [false; 3]);
+            assert!(windows[0].is_balance);
+            assert_eq!(windows[0].remaining, Some(expected));
+        }
+        let mut row = json!({"type30d":"balance","currency":"CNY","limit30d":48.04});
+        assert_eq!(aggregate_windows(&row, [false; 3])[0].remaining, None);
+        for invalid in [json!(null), json!("0"), json!(-1)] {
+            row["used30d"] = invalid;
+            assert_eq!(aggregate_windows(&row, [false; 3])[0].remaining, None);
+        }
+        row["used30d"] = json!(0);
+        row["reset30d"] = json!("2000-01-01T00:00:00Z");
+        assert!(aggregate_windows(&row, [false; 3]).is_empty());
+        assert!(aggregate_windows(
+            &json!({"type7d":"balance","currency":"CNY","used7d":0}),
+            [false; 3]
+        )
+        .is_empty());
+    }
+
     #[test]
     fn local_counts_and_config_limits_are_not_upstream_available_quota() {
         assert!(aggregate_windows(&json!({"used5h": 800, "used7d": 1200}), [false; 3]).is_empty());

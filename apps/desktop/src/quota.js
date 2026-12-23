@@ -66,7 +66,12 @@
   function normalizeWindow(w) {
     var s = w && typeof w === 'object' ? w : {};
     // expiresAt is a package expiry (dedicated credits), not a reset.
-    return { label: toStr(s.label), used: toNum(s.used), limit: toNum(s.limit), remaining: toNum(s.remaining), unit: toStr(s.unit), resetAt: toStr(s.resetAt), ...(toStr(s.expiresAt) ? { expiresAt: toStr(s.expiresAt) } : {}) };
+    return {
+      label: toStr(s.label), used: toNum(s.used), limit: toNum(s.limit), remaining: toNum(s.remaining),
+      unit: toStr(s.unit), resetAt: toStr(s.resetAt),
+      ...(s.isBalance === true ? { isBalance: true } : {}),
+      ...(toStr(s.expiresAt) ? { expiresAt: toStr(s.expiresAt) } : {}),
+    };
   }
   function normalizeStepPlan(s) {
     var state = ['known', 'partial', 'stale'].includes(s.state) ? s.state : 'unavailable';
@@ -179,13 +184,19 @@
     else if (remaining !== null) parts.push('剩余 ' + formatAmount(remaining) + suffix);
     else if (used !== null) parts.push('已用 ' + formatAmount(used) + suffix);
     else if (limit !== null) parts.push('总额度 ' + formatAmount(limit) + suffix);
+    var timing = describeWindowTiming(w, now);
+    if (timing) parts.push(timing);
+    return parts.length ? parts.join(' · ') : '暂无数据';
+  }
+  function describeWindowTiming(w, now) {
+    var parts = [];
     var reset = formatResetTime(w.resetAt, now);
     if (reset) parts.push('重置 ' + reset.absolute + (reset.relative ? '（' + reset.relative + '）' : ''));
     // A package expiry (e.g. dedicated credits) is not a replenishment: it
     // must never render with the reset wording.
     var expiry = formatResetTime(w.expiresAt, now);
     if (expiry) parts.push('到期 ' + expiry.absolute + (expiry.relative ? '（' + expiry.relative + '）' : ''));
-    return parts.length ? parts.join(' · ') : '暂无数据';
+    return parts.join(' · ');
   }
 
 
@@ -508,7 +519,7 @@
 
   // ---- Routing tab -------------------------------------------------------
   // Projection contract (docs/design/desktop-control-center.md):
-  // snapshot = {providers:[{name,models:[string]}], routes:[{scope,field,target,fallback}],
+  // snapshot = {providers:[{name,enabled,models:[string]}], routes:[{scope,field,target,fallback}],
   //             familyRouting, fallbackEnabled, revision}
   // save    = routing_save({change:{revision,scope,field,target:string|null,fallback:[string]|null}})
   //           null fallback preserves it; null/empty target clears the override.
@@ -548,6 +559,7 @@
         var o = p && typeof p === 'object' ? p : {};
         return {
           name: toStr(o.name) || '未命名提供方',
+          enabled: o.enabled !== false,
           models: Array.isArray(o.models) ? o.models.filter(function (m) { return typeof m === 'string' && m; }) : [],
         };
       }),
@@ -914,8 +926,11 @@
 
 
   // ---- Usage tab ---------------------------------------------------------
-  var USAGE_FILTER_OPTIONS = { clientType: 'clients', provider: 'providers', model: 'models' };
+  var USAGE_FILTER_OPTIONS = { clientType: 'clients', provider: 'providers', model: 'models', route: 'originalModels' };
   var USAGE_FILTER_KEYS = Object.keys(USAGE_FILTER_OPTIONS);
+  // Filter keys map to record fields; route matches original_model as a
+  // prefix (mirrors the gateway substr comparison).
+  var USAGE_FILTER_RECORD_KEY = { clientType: 'clientType', provider: 'provider', model: 'model', route: 'originalModel' };
 
   function usageQuery(args, filters) {
     return Object.keys(filters).length ? Object.assign({}, args, { filters: filters }) : args;
@@ -964,7 +979,8 @@
       period: toStr(s.period),
       ...(s.covered && Number.isSafeInteger(s.covered.requests) && s.covered.requests > 0 && s.covered.requests < s.successCount
         && ['inputTokens', 'outputTokens', 'cacheReadTokens'].every(function (key) { return Number.isSafeInteger(s.covered[key]) && s.covered[key] >= 0; })
-        ? { covered: { estimated: s.covered.estimated === true, requests: s.covered.requests, inputTokens: s.covered.inputTokens, outputTokens: s.covered.outputTokens, cacheReadTokens: s.covered.cacheReadTokens } } : {}),
+        ? { covered: Object.assign({ estimated: s.covered.estimated === true, requests: s.covered.requests, inputTokens: s.covered.inputTokens, outputTokens: s.covered.outputTokens, cacheReadTokens: s.covered.cacheReadTokens },
+          Number.isSafeInteger(s.covered.cacheWriteTokens) && s.covered.cacheWriteTokens >= 0 ? { cacheWriteTokens: s.covered.cacheWriteTokens } : {}) } : {}),
       ...(s.historicalInputEstimate === true ? { historicalInputEstimate: true } : {}),
       totalRequests: toNum(s.totalRequests),
       successCount: toNum(s.successCount),
@@ -1102,6 +1118,7 @@
       model: toStr(o.model) || '—',
       originalModel: toStr(o.originalModel),
       upstreamModel: toStr(o.upstreamModel),
+      modelFamily: toStr(o.modelFamily),
       clientType: toStr(o.clientType),
       scenarioType: toStr(o.scenarioType) || 'default',
       inputTokens: toNum(o.inputTokens),
@@ -1127,9 +1144,10 @@
       records: Array.isArray(s.records) ? s.records.map(normalizeRecord) : [],
     };
   }
-  // Route column shows the routing chain originalModel → model → upstreamModel;
+  // Model column shows the routing chain originalModel → model → upstreamModel;
   // adjacent identical legs collapse so an unchanged route doesn't read as a
-  // "m → m" hop (mirrors the Web usage table).
+  // "m → m" hop (mirrors the Web usage table). The route column shows the
+  // family/scenario tag only.
   function modelChain(r) {
     var o = r && typeof r === 'object' ? r : {};
     var model = toStr(o.model) || '—';
@@ -1499,13 +1517,13 @@
 
   function createPreviewInvoke() {
     var loginStart = false;
-    var projectsPreview = typeof ProjectsUI !== 'undefined' ? ProjectsUI.createPreviewProjects() : null;
     var settingsPreview = typeof GeneralSettingsUI !== 'undefined' ? GeneralSettingsUI.preview() : null;
     var rev = 1;
     var routing = {
       providers: [
-        { name: 'alpha.example.com', models: ['claude-opus-4-5', 'claude-sonnet-4-5'] },
-        { name: 'beta.example.com', models: ['gemini-3-pro', 'glm-5'] },
+        { name: 'alpha.example.com', enabled: true, models: ['claude-opus-4-5', 'claude-sonnet-4-5'] },
+        { name: 'beta.example.com', enabled: true, models: ['gemini-3-pro', 'glm-5'] },
+        { name: 'gamma.example.com', enabled: false, models: ['model'] },
       ],
       routes: [
         { scope: 'global', field: 'default', target: 'alpha.example.com,claude-sonnet-4-5', fallback: ['beta.example.com,gemini-3-pro'] },
@@ -1519,6 +1537,7 @@
       fallbackEnabled: true,
       revision: 'rev-1',
     };
+    var projectsPreview = typeof ProjectsUI !== 'undefined' ? ProjectsUI.createPreviewProjects(routing.providers) : null;
     var previewDay = new Date();
     var clients = {
       clients: [
@@ -1542,9 +1561,9 @@
     var RECORD_PROVIDERS = ['alpha.example.com', 'beta.example.com'];
     var RECORD_CLIENTS = ['claude-code', 'codex', 'pi'];
     var RECORD_CHAINS = [
-      { original: null, model: 'claude-sonnet-4-5', upstream: null },
-      { original: 'claude-opus-4-5', model: 'glm-5', upstream: 'glm-5-air' },
-      { original: 'gpt-5-codex', model: 'gpt-5-codex', upstream: null },
+      { original: null, model: 'claude-sonnet-4-5', upstream: null, family: 'sonnet' },
+      { original: 'claude-opus-4-5', model: 'glm-5', upstream: 'glm-5-air', family: 'opus' },
+      { original: 'gpt-5-codex', model: 'gpt-5-codex', upstream: null, family: null },
     ];
     var RECORD_COUNTS = { today: 45, '7d': 132, '30d': 260, all: 320 };
     function previewRecords() {
@@ -1567,6 +1586,7 @@
           model: chain.model,
           originalModel: chain.original,
           upstreamModel: chain.upstream,
+          modelFamily: chain.family,
           clientType: RECORD_CLIENTS[i % RECORD_CLIENTS.length],
           scenarioType: i % 4 === 0 ? 'background' : 'default',
           inputTokens: 1200 + (i % 7) * 350,
@@ -1587,7 +1607,12 @@
     var previewUsageRecords = previewRecords();
     function recordsFor(period, filters) {
       return previewUsageRecords.slice(0, RECORD_COUNTS[period]).filter(function (record) {
-        return USAGE_FILTER_KEYS.every(function (key) { return !filters || !filters[key] || record[key] === filters[key]; });
+        return USAGE_FILTER_KEYS.every(function (key) {
+          var wanted = filters && filters[key];
+          if (!wanted) return true;
+          var value = record[USAGE_FILTER_RECORD_KEY[key]];
+          return key === 'route' ? String(value || '').indexOf(wanted) === 0 : value === wanted;
+        });
       });
     }
 
@@ -1618,7 +1643,8 @@
       }
       var filterOptions = {};
       USAGE_FILTER_KEYS.forEach(function (key) {
-        filterOptions[USAGE_FILTER_OPTIONS[key]] = Array.from(new Set(records.map(function (r) { return r[key]; }))).sort();
+        var recordKey = USAGE_FILTER_RECORD_KEY[key];
+        filterOptions[USAGE_FILTER_OPTIONS[key]] = Array.from(new Set(records.map(function (r) { return r[recordKey]; }).filter(toStr))).sort();
       });
       return Object.assign(tokenTotals(records), {
         period: period, totalRequests: records.length, successCount: successes.length, errorCount: records.length - successes.length,
@@ -1724,6 +1750,8 @@
         if (!target) return Promise.reject(new Error('PROVIDER_UNAVAILABLE'));
         if (target.managed === true) return Promise.reject(new Error('PROVIDER_MANAGED'));
         target.enabled = a.enabled;
+        var routeProvider = routing.providers.find(function (p) { return p.name === a.name; });
+        if (routeProvider) { routeProvider.enabled = a.enabled; bump(); }
         return delay({ name: a.name });
       }
       if (cmd === 'provider_get') {
@@ -1767,7 +1795,7 @@
         if (!row) quotaProviders.push({ name: name, enabled: true, plan: null, status: 'unsupported', message: null, updatedAt: null, windows: [] });
         var route = editing && routing.providers.find(function (p) { return p.name === a.name; });
         if (route) route.models = models;
-        else if (!row || row.enabled) routing.providers.push({ name: name, models: models });
+        else routing.providers.push({ name: name, models: models, enabled: !row || row.enabled });
         bump();
         return delay({ name: name });
       }
@@ -2206,23 +2234,33 @@
 
   function buildWindow(win) {
     var label = toStr(win.label) || '用量';
+    if (win.isBalance === true && win.unit === 'CNY' && win.remaining !== null) {
+      // Match ProviderList: 50 CNY is a visual reference, not a spending cap.
+      var balance = win.remaining;
+      var width = Math.min(100, Math.max(0, balance / 50 * 100));
+      var level = balance < 10 ? 'balance-low' : balance < 50 ? 'balance-warn' : 'balance-ok';
+      return buildQuotaMeter(label, width, '¥' + balance.toFixed(2), describeWindowTiming(win), level);
+    }
     var pct = computePercent(win);
     return buildQuotaMeter(label, pct, formatPercent(pct) || '', describeWindow(win));
   }
 
-  function buildQuotaMeter(label, pct, pctText, meta) {
+  function buildQuotaMeter(label, pct, pctText, meta, balanceLevel) {
     var li = el('li', 'window');
     var top = el('div', 'window-top');
     top.appendChild(el('span', 'window-label', label));
-    top.appendChild(el('span', 'window-pct', pctText || ''));
+    var amount = el('span', 'window-pct', pctText || '');
+    if (balanceLevel) amount.setAttribute('data-level', balanceLevel);
+    top.appendChild(amount);
     li.appendChild(top);
     if (pct !== null) {
       var meter = document.createElement('progress');
       meter.className = 'meter';
       meter.setAttribute('max', '100');
       meter.setAttribute('value', String(pct));
-      meter.setAttribute('data-level', pct >= 90 ? 'high' : 'normal');
-      meter.setAttribute('aria-label', label + ' 已用');
+      meter.setAttribute('data-level', balanceLevel || (pct >= 90 ? 'high' : 'normal'));
+      meter.setAttribute('aria-label', balanceLevel ? label : label + ' 已用');
+      if (balanceLevel) meter.setAttribute('aria-valuetext', pctText);
       li.appendChild(meter);
     }
     if (meta) li.appendChild(el('div', 'window-meta', meta));
@@ -2950,9 +2988,10 @@
 
     function scopeButtons() { return Array.prototype.slice.call(els.routingScopes.querySelectorAll('.scope-btn')); }
 
-    var routeModelChoices = [];
+    var routeModelChoices = [], disabledTargets = new Set();
+    function isDisabledTarget(value) { return disabledTargets.has(value); }
     function routePicker(field, commit) {
-      return globalThis.RouteModelPicker.mount(field, function () { return routeModelChoices; }, commit);
+      return globalThis.RouteModelPicker.mount(field, function () { return routeModelChoices; }, commit, isDisabledTarget);
     }
     function updateChoices(snapshot) {
       var seen = {}, out = [];
@@ -2963,6 +3002,7 @@
         });
       });
       routeModelChoices = out;
+      disabledTargets = globalThis.RouteModelPicker.disabledTargets(snapshot.providers);
       globalThis.RouteModelPicker.refresh(els.routingBody);
       globalThis.RouteModelPicker.refresh(els.aliasAdd);
       els.routeChoices.textContent = '';
@@ -3031,7 +3071,7 @@
         else handle.setAttribute('aria-disabled', 'true');
         li.appendChild(handle);
         li.appendChild(el('span', 'fallback-order', (i + 1) + '.'));
-        li.appendChild(el('span', 'fallback-name', name));
+        li.appendChild(el('span', 'fallback-name', globalThis.RouteModelPicker.label(name, isDisabledTarget)));
         var up = mkBtn('↑', '上移 ' + name, function () { routingCtrl.moveFallback(key, i, -1); });
         up.disabled = i === 0;
         var down = mkBtn('↓', '下移 ' + name, function () { routingCtrl.moveFallback(key, i, 1); });
@@ -3053,6 +3093,7 @@
       // Never rewrite the value of a focused input; that would drop the draft
       // or move the caret mid-typing.
       if (document.activeElement !== refs.target && refs.target.value !== targetVal) refs.target.value = targetVal;
+      globalThis.RouteModelPicker.syncHint(refs.target, isDisabledTarget);
       refs.unset.hidden = targetVal !== '';
       var isDirty = !!draft && !s.isClean(key);
       var saving = s.savingKey === key;
@@ -3065,7 +3106,7 @@
       refs.resetBtn.disabled = s.savingGroups && isModelGroupKey(key);
       refs.root.setAttribute('data-dirty', String(isDirty));
       var list = draft ? draft.fallback : canonicalF;
-      var sig = JSON.stringify(list);
+      var sig = JSON.stringify([list, list.map(isDisabledTarget)]);
       if (refs.lastChips !== sig) { refs.lastChips = sig; renderFallbackChips(refs, key, list); }
       var msgText = '', tone = null;
       if (s.saveError && s.saveError.key === key) msgText = s.saveError.message;
@@ -3152,6 +3193,7 @@
           addInput.title = r.message;
         } else {
           addInput.value = '';
+          globalThis.RouteModelPicker.syncHint(addInput, isDisabledTarget);
           addInput.removeAttribute('aria-invalid');
           addInput.title = '';
           addInput.focus();
@@ -3346,9 +3388,17 @@
       }
       grid.appendChild(summaryTokenCell('total', '总 tokens' + scope, totalTokens));
       grid.appendChild(summaryTokenCell('input', '输入（未命中）' + scope, input));
-      grid.appendChild(summaryTokenCell('output', '输出 tokens', u.outputTokens));
-      grid.appendChild(usageNumCell('cache-read', '缓存读', formatCompact(u.cacheReadTokens), formatInt(u.cacheReadTokens)));
-      grid.appendChild(usageNumCell('cache-write', '缓存写', formatCompact(u.cacheWriteTokens), formatInt(u.cacheWriteTokens)));
+      grid.appendChild(summaryTokenCell('output', '输出 tokens' + scope, covered ? covered.outputTokens : u.outputTokens));
+      grid.appendChild(usageNumCell('cache-read', '缓存读' + scope, formatCompact(covered ? covered.cacheReadTokens : u.cacheReadTokens), formatInt(covered ? covered.cacheReadTokens : u.cacheReadTokens)));
+      // Legacy gateways omit covered cache writes; display unknown rather
+      // than mixing the covered subset with the full-window number.
+      var writeCell = covered
+        ? (covered.cacheWriteTokens == null ? null : formatCompact(covered.cacheWriteTokens))
+        : formatCompact(u.cacheWriteTokens);
+      var writeTitle = covered
+        ? (covered.cacheWriteTokens == null ? null : formatInt(covered.cacheWriteTokens))
+        : formatInt(u.cacheWriteTokens);
+      grid.appendChild(usageNumCell('cache-write', '缓存写' + scope, writeCell, writeTitle));
       var hitRate = inclusive > 0 && cacheRead !== null && cacheRead <= inclusive
         ? (cacheRead / inclusive * 100).toFixed(1) + '%' : null;
       var cacheHitCell = usageNumCell('cache-hit', '缓存命中率' + scope, hitRate);
@@ -3360,7 +3410,7 @@
       totals.appendChild(grid);
       body.appendChild(totals);
       if (!u.historicalInputEstimate) totals.appendChild(noteEl(covered
-        ? '部分记录覆盖 ' + formatInt(covered.requests) + ' / ' + formatInt(u.successCount) + ' 次成功请求。输出、缓存读和缓存写覆盖全部成功请求。'
+        ? '部分记录覆盖 ' + formatInt(covered.requests) + ' / ' + formatInt(u.successCount) + ' 次成功请求；各 token 列同用该子集。全部成功请求的缓存读为 ' + formatCompact(u.cacheReadTokens) + '。'
         : '总 tokens = 未命中输入 + 缓存读 + 输出。旧记录的缓存口径未知时显示 —。'));
       if (s.trend) {
         body.appendChild(buildUsageTrend(s.trend));
@@ -3544,7 +3594,7 @@
       var t = new Date(s);
       return Number.isNaN(t.getTime()) ? s : formatClock(t.getTime());
     }
-    var RECORD_HEADERS = ['时间', '提供方', '路由', '客户端', '输入（未命中）', '输出', '缓存读', '缓存写', '耗时', 'TTFT', '速度', '状态'];
+    var RECORD_HEADERS = ['时间', '提供方', '模型', '路由', '客户端', '输入（未命中）', '输出', '缓存读', '缓存写', '耗时', 'TTFT', '速度', '状态'];
     function recordsTokenCell(value) {
       return {
         text: value == null ? '—' : formatCompact(value),
@@ -3561,7 +3611,7 @@
       var thead = el('thead');
       var hr = el('tr');
       RECORD_HEADERS.forEach(function (h, i) {
-        var th = el('th', i >= 4 && i <= 10 ? 'num' : null, h);
+        var th = el('th', i >= 5 && i <= 11 ? 'num' : null, h);
         th.setAttribute('scope', 'col');
         hr.appendChild(th);
       });
@@ -3575,10 +3625,17 @@
         if (r.timestamp) timeTd.title = r.timestamp;
         tr.appendChild(timeTd);
         tr.appendChild(el('td', null, r.provider));
+        // Mirrors the Web usage table: the model column carries the routing
+        // chain (request → routed → upstream), the route column carries the
+        // family/scenario tag only.
         var chain = modelChain(r);
         var modelTd = el('td', 'cell-route', chain);
         modelTd.title = chain;
         tr.appendChild(modelTd);
+        var routeTag = r.modelFamily
+          ? r.modelFamily + '/' + (r.scenarioType || 'default')
+          : (r.scenarioType || 'default');
+        tr.appendChild(el('td', null, routeTag));
         tr.appendChild(el('td', null, clientLabel(r.clientType)));
         tr.appendChild(recordsNumCell(recordsTokenCell(cacheMissInputTokens(r))));
         tr.appendChild(recordsNumCell(recordsTokenCell(r.outputTokens)));
@@ -3871,17 +3928,19 @@
     var providerForm = mountProviderForm(invoke, function (name) {
       controller.refreshProvider(name, true);
       credentialsCtrl.refresh(true);
+      refreshRoutingAfterProviderChange();
+    });
+    function refreshRoutingAfterProviderChange() {
       if (!loadedTabs.routing) return;
-      // A snapshot taken before the addition can still be in flight. Wait for
-      // the current routing read/write to finish so its result cannot win.
-      function busy(s) { return s.loading || s.savingKey || s.flagsSaving; }
+      // Wait for any pre-change snapshot or save so its result cannot win.
+      function busy(s) { return s.loading || s.savingKey || s.savingGroups || s.flagsSaving; }
       if (!busy(routingCtrl.state())) { routingCtrl.refresh(); return; }
       var unsubscribe = routingCtrl.subscribe(function (s) {
         if (busy(s)) return;
         unsubscribe();
         routingCtrl.refresh();
       });
-    });
+    }
 
     // While the usage tab stays open, periodically refresh snapshot + records
     // so long sessions see fresh totals. Entering the tab always loads once;
@@ -3998,6 +4057,7 @@
         els.aliasAddMsg.textContent = '';
         els.aliasName.value = '';
         els.aliasTarget.value = '';
+        globalThis.RouteModelPicker.syncHint(els.aliasTarget, isDisabledTarget);
         els.aliasName.focus();
       }
     });
@@ -4084,7 +4144,10 @@
           var wanted = enableSwitch.checked;
           enableSwitch.disabled = true;
           invoke('provider_set_enabled', { name: name, enabled: wanted })
-            .then(function () { controller.refreshProvider(name); })
+            .then(function () {
+              controller.refreshProvider(name);
+              refreshRoutingAfterProviderChange();
+            })
             .catch(function (err) {
               // Roll back the switch; the next snapshot remains authoritative.
               enableSwitch.checked = !wanted;

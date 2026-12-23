@@ -2,6 +2,30 @@
 
 ## [Unreleased]
 
+## [2.3.2461] - 2026-12-23
+
+### English
+
+- Streaming truncation is now judged by the upstream's own terminal signal rather than by delivery (PR #281). An error frame arriving after a real `finish_reason` or an explicit `[DONE]` is late noise and the turn stays a success (the 2026-11-10 behaviour is preserved); an error frame with no such signal ended the stream, so the partial turn is recorded as a failure carrying the upstream message and booked against the provider's health. Previously a Codex stream that delivered text and then died with `response.failed` ("currently overloaded") was booked as a success with no confirmable input, which fail-closed the whole day's totals in the usage UI.
+- The transformer no longer fabricates `stop_reason: end_turn` on top of a truncating error, and now forwards a single explicit `event: error` so a half answer is not indistinguishable from a clean end. A bare `finish_reason: "error"` is recognised as truncation, the flag is sticky so a relay that always closes with `[DONE]` cannot launder a truncated turn, and the router-estimated input of a turn that carried no usage frame is labelled estimated — only an input-side usage count clears that marker.
+- Fallback bookkeeping now carries the verdict in both directions across the attempt boundary: a native-Anthropic (passthrough) fallback is no longer judged by the previous provider's error frame, and a converted fallback whose own stream truncated is no longer booked as a clean success. A fallback that truncates after delivering content ends the chain rather than replaying a client that is already reading.
+- `/v1/responses` now converts non-stream Anthropic bodies correctly, preserving the actual upstream shape (PR #280). `/v1/models` follows the live config and an unresolved route returns a clearer 404 (PR #276). `ccr ui` / `ccr code` never rewrite the existing config on a startup timeout (PR #275).
+- The usage view gains a route-prefix filter and a unified partial-token accounting scope shared by the web console and the desktop panel (PR #274). The web daily and model charts keep one caliber per chart: when a bucket cannot produce a total, the whole chart falls back to one named raw unit, the tooltip names the quantity actually drawn, a covered subset keeps its `*` and coverage note even without a denominator, and an unmeasurable bucket renders a dash instead of a fabricated zero (PR #281).
+- Desktop: the usage records table splits the model and route columns to match the web table (PR #273), plugin cards show subscription status and the visible model list (PR #277), disabled providers stay selectable in the routing editors (PR #278), and a typed CNY balance gets a 50-yuan balance meter (PR #279).
+- Release tooling gains a desktop scope gate and signed update-manifest carry/verify tooling (PR #272); a new doc records Codex subscription cache misses and the 1.0.19 template layout (PR #271).
+- This release is npm-only (shared / core / cli): CCR Desktop stays at 0.1.21 and no plugin version changes. The desktop scope gate was released with an explicit recorded reason (`DESKTOP_SCOPE_ACK`) because this cut ships the npm packages only; the desktop source changes are merged and will ship in a later desktop build.
+
+### 中文
+
+- 流式截断现在按上游自己的终止信号判定，而不是按「是否已交付内容」（PR #281）。在真实 `finish_reason` 或显式 `[DONE]` 之后到达的 error 帧属于迟到噪声，该回合仍记为成功（保持 2026-11-10 的行为）；没有这类终止信号的 error 帧则意味着流被错误终止，这个不完整的回合计为失败、带上上游错误信息并计入该供应商健康度。此前 Codex 流在输出内容后以 `response.failed`（"currently overloaded"）中断却被记为成功且没有可确认的输入，导致用量页整天的总量被拉黑。
+- 转换器不再在截断错误之上伪造 `stop_reason: end_turn`，并改为转发一次显式的 `event: error`，让半截答案不再与正常结束无法区分。裸 `finish_reason: "error"` 被识别为截断；该标记具有粘性，总是以 `[DONE]` 收尾的中转无法把截断回合洗白；对没有 usage 帧的回合，路由器估算的输入被如实标记为估算——只有上报了输入侧计数才会清除该标记。
+- 回退记账现在跨尝试边界双向传递判定：原生 Anthropic（直通）回退不再被上一家供应商的错误帧误判；自身流被截断的转换型回退也不再被记成干净的成功。已交付内容后才截断的回退会终止回退链，不会向正在读取的客户端重放请求。
+- `/v1/responses` 现在正确转换非流式 Anthropic 响应体，保留上游真实结构（PR #280）；`/v1/models` 跟随实时配置，未解析的路由返回更清晰的 404（PR #276）；`ccr ui` / `ccr code` 在启动超时后绝不重写已有配置（PR #275）。
+- 用量视图新增路由前缀筛选，并让网页控制台与桌面板共享统一的部分 token 统计口径（PR #274）。网页日图与模型图在同一图内保持单一口径：某桶算不出总量时整图回退到一个具名原始单位，悬停说明标注实际绘制的量；覆盖子集即使缺少分母也保留 `*` 与覆盖说明；不可测量的桶显示破折号而非编造的零（PR #281）。
+- 桌面端：用量记录表把模型列与路由列拆开以对齐网页表（PR #273）；插件卡片显示订阅状态与可见模型列表（PR #277）；被禁用的供应商在路由编辑器中仍可选择（PR #278）；类型化的人民币余额获得 50 元余额表（PR #279）。
+- 发版工具新增 desktop 范围闸门与签名更新清单的携带/校验工具（PR #272）；新增一篇文档记录 Codex 订阅缓存缺失与 1.0.19 模板布局（PR #271）。
+- 本版只发 npm（shared / core / cli）：CCR Desktop 保持 0.1.21，插件版本无变化。因本次仅发布 npm 包，desktop 范围闸门以记录在案的明确理由（`DESKTOP_SCOPE_ACK`）放行；desktop 源码改动已合并，将在后续 desktop 构建中一并发出。
+
 ## [2.3.2460] - 2026-12-15
 
 ### English
