@@ -926,8 +926,11 @@
 
 
   // ---- Usage tab ---------------------------------------------------------
-  var USAGE_FILTER_OPTIONS = { clientType: 'clients', provider: 'providers', model: 'models' };
+  var USAGE_FILTER_OPTIONS = { clientType: 'clients', provider: 'providers', model: 'models', route: 'originalModels' };
   var USAGE_FILTER_KEYS = Object.keys(USAGE_FILTER_OPTIONS);
+  // Filter keys map to record fields; route matches original_model as a
+  // prefix (mirrors the gateway substr comparison).
+  var USAGE_FILTER_RECORD_KEY = { clientType: 'clientType', provider: 'provider', model: 'model', route: 'originalModel' };
 
   function usageQuery(args, filters) {
     return Object.keys(filters).length ? Object.assign({}, args, { filters: filters }) : args;
@@ -976,7 +979,8 @@
       period: toStr(s.period),
       ...(s.covered && Number.isSafeInteger(s.covered.requests) && s.covered.requests > 0 && s.covered.requests < s.successCount
         && ['inputTokens', 'outputTokens', 'cacheReadTokens'].every(function (key) { return Number.isSafeInteger(s.covered[key]) && s.covered[key] >= 0; })
-        ? { covered: { estimated: s.covered.estimated === true, requests: s.covered.requests, inputTokens: s.covered.inputTokens, outputTokens: s.covered.outputTokens, cacheReadTokens: s.covered.cacheReadTokens } } : {}),
+        ? { covered: Object.assign({ estimated: s.covered.estimated === true, requests: s.covered.requests, inputTokens: s.covered.inputTokens, outputTokens: s.covered.outputTokens, cacheReadTokens: s.covered.cacheReadTokens },
+          Number.isSafeInteger(s.covered.cacheWriteTokens) && s.covered.cacheWriteTokens >= 0 ? { cacheWriteTokens: s.covered.cacheWriteTokens } : {}) } : {}),
       ...(s.historicalInputEstimate === true ? { historicalInputEstimate: true } : {}),
       totalRequests: toNum(s.totalRequests),
       successCount: toNum(s.successCount),
@@ -1603,7 +1607,12 @@
     var previewUsageRecords = previewRecords();
     function recordsFor(period, filters) {
       return previewUsageRecords.slice(0, RECORD_COUNTS[period]).filter(function (record) {
-        return USAGE_FILTER_KEYS.every(function (key) { return !filters || !filters[key] || record[key] === filters[key]; });
+        return USAGE_FILTER_KEYS.every(function (key) {
+          var wanted = filters && filters[key];
+          if (!wanted) return true;
+          var value = record[USAGE_FILTER_RECORD_KEY[key]];
+          return key === 'route' ? String(value || '').indexOf(wanted) === 0 : value === wanted;
+        });
       });
     }
 
@@ -1634,7 +1643,8 @@
       }
       var filterOptions = {};
       USAGE_FILTER_KEYS.forEach(function (key) {
-        filterOptions[USAGE_FILTER_OPTIONS[key]] = Array.from(new Set(records.map(function (r) { return r[key]; }))).sort();
+        var recordKey = USAGE_FILTER_RECORD_KEY[key];
+        filterOptions[USAGE_FILTER_OPTIONS[key]] = Array.from(new Set(records.map(function (r) { return r[recordKey]; }).filter(toStr))).sort();
       });
       return Object.assign(tokenTotals(records), {
         period: period, totalRequests: records.length, successCount: successes.length, errorCount: records.length - successes.length,
@@ -3378,9 +3388,17 @@
       }
       grid.appendChild(summaryTokenCell('total', '总 tokens' + scope, totalTokens));
       grid.appendChild(summaryTokenCell('input', '输入（未命中）' + scope, input));
-      grid.appendChild(summaryTokenCell('output', '输出 tokens', u.outputTokens));
-      grid.appendChild(usageNumCell('cache-read', '缓存读', formatCompact(u.cacheReadTokens), formatInt(u.cacheReadTokens)));
-      grid.appendChild(usageNumCell('cache-write', '缓存写', formatCompact(u.cacheWriteTokens), formatInt(u.cacheWriteTokens)));
+      grid.appendChild(summaryTokenCell('output', '输出 tokens' + scope, covered ? covered.outputTokens : u.outputTokens));
+      grid.appendChild(usageNumCell('cache-read', '缓存读' + scope, formatCompact(covered ? covered.cacheReadTokens : u.cacheReadTokens), formatInt(covered ? covered.cacheReadTokens : u.cacheReadTokens)));
+      // Legacy gateways omit covered cache writes; display unknown rather
+      // than mixing the covered subset with the full-window number.
+      var writeCell = covered
+        ? (covered.cacheWriteTokens == null ? null : formatCompact(covered.cacheWriteTokens))
+        : formatCompact(u.cacheWriteTokens);
+      var writeTitle = covered
+        ? (covered.cacheWriteTokens == null ? null : formatInt(covered.cacheWriteTokens))
+        : formatInt(u.cacheWriteTokens);
+      grid.appendChild(usageNumCell('cache-write', '缓存写' + scope, writeCell, writeTitle));
       var hitRate = inclusive > 0 && cacheRead !== null && cacheRead <= inclusive
         ? (cacheRead / inclusive * 100).toFixed(1) + '%' : null;
       var cacheHitCell = usageNumCell('cache-hit', '缓存命中率' + scope, hitRate);
@@ -3392,7 +3410,7 @@
       totals.appendChild(grid);
       body.appendChild(totals);
       if (!u.historicalInputEstimate) totals.appendChild(noteEl(covered
-        ? '部分记录覆盖 ' + formatInt(covered.requests) + ' / ' + formatInt(u.successCount) + ' 次成功请求。输出、缓存读和缓存写覆盖全部成功请求。'
+        ? '部分记录覆盖 ' + formatInt(covered.requests) + ' / ' + formatInt(u.successCount) + ' 次成功请求；各 token 列同用该子集。全部成功请求的缓存读为 ' + formatCompact(u.cacheReadTokens) + '。'
         : '总 tokens = 未命中输入 + 缓存读 + 输出。旧记录的缓存口径未知时显示 —。'));
       if (s.trend) {
         body.appendChild(buildUsageTrend(s.trend));

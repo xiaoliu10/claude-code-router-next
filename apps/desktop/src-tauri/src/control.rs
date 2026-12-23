@@ -41,6 +41,9 @@ const MAX_ALIAS_LENGTH: usize = 64;
 /// Defaults and bounds for the usage records pager; the panel shows 20 rows.
 const DEFAULT_USAGE_PAGE: u32 = 1;
 const DEFAULT_USAGE_PAGE_SIZE: u32 = 20;
+/// Full-window usage aggregates scan the whole table (multi-second at
+/// ~400k records); the generic admin timeout is too tight for period "all".
+const USAGE_HTTP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const MAX_USAGE_PAGE_SIZE: u32 = 50;
 /// Error messages are display hints; 500 characters is enough without
 /// shipping an upstream response body across IPC.
@@ -127,13 +130,19 @@ pub struct CoveredUsage {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cache_read_tokens: u64,
+    /// Gateways predating the field omit it; the UI then renders the write
+    /// column as unknown instead of mixing scopes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_write_tokens: Option<u64>,
 }
 
 #[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct UsageFilterOptions {
     pub clients: Vec<String>,
     pub providers: Vec<String>,
     pub models: Vec<String>,
+    pub original_models: Vec<String>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -231,6 +240,8 @@ pub struct UsageFilters {
     client_type: Option<String>,
     provider: Option<String>,
     model: Option<String>,
+    /// Requested-route prefix (original_model), e.g. "ccr-sonnet".
+    route: Option<String>,
 }
 
 impl UsageFilters {
@@ -239,6 +250,7 @@ impl UsageFilters {
             ("clientType", self.client_type.as_deref()),
             ("provider", self.provider.as_deref()),
             ("model", self.model.as_deref()),
+            ("route", self.route.as_deref()),
         ]
         .into_iter()
         .filter_map(|(key, value)| Some((key, value.filter(|s| !s.is_empty())?)))
@@ -504,7 +516,7 @@ impl ControlService {
         if filters.active() {
             // Older gateways apply dimension filters only on the paginated route.
             let mut response = client
-                .get_json(&usage_page_path(query, 1, 1))
+                .get_json_with_timeout(&usage_page_path(query, 1, 1), USAGE_HTTP_TIMEOUT)
                 .await
                 .map_err(|_| ERR_USAGE.to_string())?;
             return response
@@ -517,7 +529,7 @@ impl ControlService {
         } else {
             format!("/api/usage/summary?{}", query.join("&"))
         };
-        client.get_json(&path).await
+        client.get_json_with_timeout(&path, USAGE_HTTP_TIMEOUT).await
     }
 
     pub(crate) async fn usage_snapshot(
@@ -590,14 +602,17 @@ impl ControlService {
         page_size: Option<u32>,
         filters: &UsageFilters,
     ) -> Result<UsageRecordsPage, String> {
-        let query = usage_query(usage_period_window(period)?.as_ref(), filters);
+        let mut query = usage_query(usage_period_window(period)?.as_ref(), filters);
+        // Record paging never consumes the summary; skipping it keeps every
+        // page in the sub-second range regardless of table size.
+        query.push("summary=0".into());
         let page = page.unwrap_or(DEFAULT_USAGE_PAGE).max(1);
         let page_size = page_size
             .unwrap_or(DEFAULT_USAGE_PAGE_SIZE)
             .clamp(1, MAX_USAGE_PAGE_SIZE);
         let response = self
             .client()?
-            .get_json(&usage_page_path(query, page, page_size))
+            .get_json_with_timeout(&usage_page_path(query, page, page_size), USAGE_HTTP_TIMEOUT)
             .await
             .map_err(|error| {
                 if filters.active() {
@@ -1437,6 +1452,7 @@ fn usage_snapshot_from(summary: &Value, period: &str) -> Result<UsageSnapshot, S
             output_tokens: summary["coveredOutputTokens"].as_u64()?,
             estimated: summary["coveredEstimatedCount"].as_u64()? > 0,
             cache_read_tokens: summary["coveredCacheReadTokens"].as_u64()?,
+            cache_write_tokens: summary.get("coveredCacheCreationTokens").and_then(Value::as_u64),
         })
     })();
     Ok(UsageSnapshot {
@@ -1444,6 +1460,7 @@ fn usage_snapshot_from(summary: &Value, period: &str) -> Result<UsageSnapshot, S
             clients: usage_filter_keys(summary, "byClient"),
             providers: usage_filter_keys(summary, "byProvider"),
             models: usage_filter_keys(summary, "byModel"),
+            original_models: usage_filter_keys(summary, "byOriginalModel"),
         },
         covered,
         historical_input_estimate: false,
@@ -2726,7 +2743,8 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&snapshot.filter_options).unwrap(),
             json!({
-                "clients": ["unknown"], "providers": ["$SECRET", "alpha", "beta"], "models": ["model-a"]
+                "clients": ["unknown"], "providers": ["$SECRET", "alpha", "beta"], "models": ["model-a"],
+                "originalModels": []
             })
         );
         assert!(!rendered.contains("client-secret"));
@@ -2899,6 +2917,16 @@ mod tests {
             ),
             (1, 100, 10, 90)
         );
+        // Legacy gateways omit covered cache writes: keep the subset usable
+        // and let the UI render the write column as unknown.
+        assert_eq!(covered.cache_write_tokens, None);
+        assert!(!serialized(&covered).contains("cacheWriteTokens"));
+        summary["coveredCacheCreationTokens"] = json!(8);
+        let covered = usage_snapshot_from(&summary, "7d")
+            .unwrap()
+            .covered
+            .unwrap();
+        assert_eq!(covered.cache_write_tokens, Some(8));
         assert!(!covered.estimated);
         summary["coveredOutputTokens"] = Value::Null;
         assert!(usage_snapshot_from(&summary, "7d")
@@ -3079,7 +3107,7 @@ mod tests {
             .unwrap();
         let requests = mock.finish().await;
         assert!(requests[0].starts_with("GET /api/usage/summary HTTP/"));
-        assert!(requests[1].starts_with("GET /api/usage?page=2&pageSize=20 HTTP/"));
+        assert!(requests[1].starts_with("GET /api/usage?summary=0&page=2&pageSize=20 HTTP/"));
     }
 
     #[tokio::test]
@@ -3132,13 +3160,16 @@ mod tests {
         assert!(requests[0].starts_with(&format!(
             "GET /api/usage?{dimensions}&page=1&pageSize=1 HTTP/"
         )));
-        for (request, pager) in requests[1..]
+        // usage_records additionally carries summary=0 (record paging skips
+        // the full-window aggregate); the filtered trend snapshot keeps its
+        // summary because it reads response.summary directly.
+        for (request, middle) in requests[1..]
             .iter()
-            .zip(["page=1&pageSize=1", "page=3&pageSize=50"])
+            .zip(["page=1&pageSize=1", "summary=0&page=3&pageSize=50"])
         {
             assert!(request.starts_with("GET /api/usage?startDate="));
             assert!(request.contains("&endDate="));
-            assert!(request.contains(&format!("&{dimensions}&{pager} HTTP/")));
+            assert!(request.contains(&format!("&{dimensions}&{middle} HTTP/")));
         }
         assert!(requests[1].contains(&format!("&endDate={}&", encode_query(&trend.updated_at))));
     }

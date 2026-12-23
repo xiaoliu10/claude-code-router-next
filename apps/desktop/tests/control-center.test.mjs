@@ -591,6 +591,25 @@ test("usage: normalizeUsageSnapshot whitelists contract fields only", () => {
   assert.equal(JSON.stringify(covered).includes("sekret"), false, "coverage carries no foreign fields");
   assert.deepEqual(plain(Q.normalizeUsageSnapshot(null)).byProvider, [])
   // Older gateways without the optional TTFT/speed fields stay compatible.
+  // Snapshot-level coverage passes optional cache writes through; older
+  // gateways without the field keep working (undefined → UI renders —).
+  const withWrite = Q.normalizeUsageSnapshot({
+    period: "7d", totalRequests: 4, successCount: 4,
+    covered: { requests: 3, inputTokens: 200, outputTokens: 24, cacheReadTokens: 150, cacheWriteTokens: 7 },
+  });
+  assert.deepEqual(plain(withWrite.covered), { estimated: false, requests: 3, inputTokens: 200, outputTokens: 24, cacheReadTokens: 150, cacheWriteTokens: 7 });
+  const withoutWrite = Q.normalizeUsageSnapshot({
+    period: "7d", totalRequests: 4, successCount: 4,
+    covered: { requests: 3, inputTokens: 200, outputTokens: 24, cacheReadTokens: 150 },
+  });
+  assert.equal(withoutWrite.covered.cacheWriteTokens, undefined);
+  // A non-integer write must not sneak through the whitelist.
+  const badWrite = Q.normalizeUsageSnapshot({
+    period: "7d", totalRequests: 4, successCount: 4,
+    covered: { requests: 3, inputTokens: 200, outputTokens: 24, cacheReadTokens: 150, cacheWriteTokens: 1.5 },
+  });
+  assert.equal(badWrite.covered.cacheWriteTokens, undefined);
+
   const legacy = Q.normalizeUsageSnapshot({ period: "today", totalRequests: 1 })
   assert.equal(legacy.avgTtftMs, null)
   assert.equal(legacy.avgTokensPerSecond, null)

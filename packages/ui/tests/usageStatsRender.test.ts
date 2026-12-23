@@ -109,6 +109,7 @@ function makeSummary(overrides: Record<string, unknown> = {}) {
     coveredInputTokens: 110,
     coveredOutputTokens: 2,
     coveredCacheReadTokens: 100,
+    coveredCacheCreationTokens: 12,
     ...overrides,
   };
 }
@@ -149,6 +150,38 @@ test("UsageSummaryCards marks total tile ONLY when total comes from covered-subs
     assert.match(
       subsetHtml,
       /<div class="rounded-lg border bg-cyan-50 p-2 text-center" title="Covered requests: 1 \/ 2"><div class="text-lg font-bold text-cyan-600">90\.91%<\/div>/,
+    );
+
+    // 2b. The whole covered-subset card shares one scope: input, output, cache
+    // read and cache write tiles all come from the subset, each marked "*",
+    // and the note surfaces the FULL-window cache reads for orientation.
+    assert.match(
+      subsetHtml,
+      /<div class="rounded-lg border bg-green-50 p-2 text-center" title="Covered requests: 1 \/ 2"><div class="text-lg font-bold text-green-600">10 \*<\/div><div class="text-xs text-gray-500">Input \(miss\) \(partial\)<\/div><\/div>/,
+    );
+    assert.match(
+      subsetHtml,
+      /<div class="rounded-lg border bg-yellow-50 p-2 text-center" title="Covered requests: 1 \/ 2"><div class="text-lg font-bold text-yellow-600">2 \*<\/div><div class="text-xs text-gray-500">Output \(partial\)<\/div><\/div>/,
+    );
+    assert.match(
+      subsetHtml,
+      /<div class="rounded-lg border bg-emerald-50 p-2 text-center" title="Covered requests: 1 \/ 2"><div class="text-lg font-bold text-emerald-600">100 \*<\/div><div class="text-xs text-gray-500">Cache Hit \(partial\)<\/div><\/div>/,
+    );
+    assert.match(
+      subsetHtml,
+      /<div class="rounded-lg border bg-teal-50 p-2 text-center" title="Covered requests: 1 \/ 2"><div class="text-lg font-bold text-teal-600">12 \*<\/div><div class="text-xs text-gray-500">Cache Create \(partial\)<\/div><\/div>/,
+    );
+    assert.match(subsetHtml, /cache reads across all successes are <strong>160<\/strong>|are 160/);
+
+    // 2c. Legacy gateways without covered cache writes render the write tile
+    // as an honest dash instead of mixing scopes.
+    const noWriteHtml = render(
+      makeSummary({ totalHistoricalInputTokens: -1, coveredCacheCreationTokens: undefined }),
+      "en",
+    );
+    assert.match(
+      noWriteHtml,
+      /<div class="rounded-lg border bg-teal-50 p-2 text-center" title="Covered requests: 1 \/ 2"><div class="text-lg font-bold text-teal-600">—<\/div>/,
     );
 
     // 3. Exact accounting (effectiveInputTokens present): unmarked total, exact hit rate, no coverage tooltip
