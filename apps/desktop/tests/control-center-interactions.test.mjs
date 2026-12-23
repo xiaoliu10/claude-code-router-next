@@ -379,8 +379,8 @@ test('interaction: explicit unknown input stays unavailable while an older zero-
   assert.equal(cell('缓存命中率').textContent, '—');
   assert.equal(body.querySelector('.usage-hbar-total').textContent, '—');
   const rows = recordsCard(body).querySelector('tbody').children;
-  assert.equal(rows[0].children[4].textContent, '—');
-  assert.equal(rows[1].children[4].textContent, '100');
+  assert.equal(rows[0].children[5].textContent, '—');
+  assert.equal(rows[1].children[5].textContent, '100');
 });
 
 test('interaction: mixed weekly usage shows matched inputs, outputs and reads with coverage', async () => {
@@ -464,8 +464,8 @@ test('interaction: ambiguous legacy cache leaves derived totals, inputs and hit 
   assert.equal(cell('缓存读').textContent, '50');
   assert.equal(body.querySelector('.usage-hbar-total').textContent, '—');
   const rows = recordsCard(body).querySelector('tbody').children;
-  assert.equal(rows[0].children[4].textContent, '—');
-  assert.equal(rows[1].children[4].textContent, '130');
+  assert.equal(rows[0].children[5].textContent, '—');
+  assert.equal(rows[1].children[5].textContent, '130');
 });
 
 test('interaction: restore is local confirmation then single individual IPC; usage uses safe text', async () => {
@@ -488,7 +488,7 @@ test('interaction: restore is local confirmation then single individual IPC; usa
 const recordFixture = (i, extra = {}) => ({
   timestamp: '2026-11-17T09:05:03Z', provider: '<img src=x onerror=alert(1)>',
   model: '<b>bold</b>-model', originalModel: null, upstreamModel: null,
-  clientType: 'claude-code', scenarioType: 'default',
+  modelFamily: 'opus', clientType: 'claude-code', scenarioType: 'default',
   inputTokens: 10 + i, outputTokens: 5 + i, cacheReadTokens: 0, cacheWriteTokens: 0,
   ttftMs: 300 + i, tokensPerSecond: 12.5, durationMs: 1500 + i,
   status: 'success', usageEstimated: false, errorMessage: null,
@@ -505,6 +505,9 @@ function recordsHarness() {
   // Route hops on row 1: the route cell must render the full chain as text.
   all[1].originalModel = 'orig-model';
   all[1].upstreamModel = 'up-model';
+  // Legacy gateway payload without modelFamily: the route cell falls back to
+  // the scenario tag alone.
+  all[2].modelFamily = null;
   return harness({ usage_records: args => {
     const page = Math.max(1, args.page || 1);
     const size = Math.min(50, Math.max(1, args.pageSize || 20));
@@ -798,23 +801,32 @@ test('interaction: records table never echoes responseBody/sessionId and keeps X
   const successCell = statusCells.find(td => td.querySelector('.record-dot').getAttribute('data-tone') === 'ok');
   assert.equal(successCell.title, '成功');
   const estimatedRow = rows[3];
-  assert.match(estimatedRow.children[4].textContent, /^\d/);
   assert.match(estimatedRow.children[5].textContent, /^\d/);
-  assert.match(estimatedRow.children[4].title, /^\d/);
-  // Route column: header renamed, full originalModel/routed chain rendered as text (no truncation).
+  assert.match(estimatedRow.children[6].textContent, /^\d/);
+  assert.match(estimatedRow.children[5].title, /^\d/);
+  // Model column: header + full originalModel/routed chain rendered as text
+  // (no truncation). Route column: family/scenario tag only, mirroring the
+  // Web usage table.
   const headerCells = recordsCard(body).querySelectorAll('th');
-  assert.equal(headerCells.length, 12);
-  assert.equal(headerCells[2].textContent, '路由');
+  assert.equal(headerCells.length, 13);
+  assert.equal(headerCells[2].textContent, '模型');
+  assert.equal(headerCells[3].textContent, '路由');
   const modelCell = rows[0].children[2];
   assert.equal(modelCell.className.includes('cell-route'), true);
   assert.equal(modelCell.className.includes('cell-truncate'), false);
   assert.equal(modelCell.textContent, '<b>bold</b>-model');
   assert.equal(modelCell.title, '<b>bold</b>-model');
-  // A record with hops renders the full originalModel → model → upstreamModel chain.
+  const routeCell = rows[0].children[3];
+  assert.equal(routeCell.textContent, 'opus/default');
+  // A record with hops renders the full originalModel → model → upstreamModel chain
+  // in the MODEL column; the route column stays the tag.
   const routedCell = rows[1].children[2];
   assert.equal(routedCell.className.includes('cell-route'), true);
   assert.equal(routedCell.textContent, 'orig-model → <b>bold</b>-model → up-model');
   assert.equal(routedCell.title, routedCell.textContent);
+  assert.equal(rows[1].children[3].textContent, 'opus/default');
+  // Legacy row without modelFamily renders the scenario tag alone.
+  assert.equal(rows[2].children[3].textContent, 'default');
 });
 
 test('interaction: records empty period shows the shared empty note and disables both pager buttons', async () => {
