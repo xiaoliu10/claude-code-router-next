@@ -256,6 +256,20 @@ impl AdminClient {
             .map_err(|_| format!("{operation} failed"))
     }
 
+    /// get_json for slow admin endpoints (full-window usage aggregates can
+    /// take seconds on ~400k-record tables; the default 5s timeout tripped).
+    pub(crate) async fn get_json_with_timeout(
+        &self,
+        path: &str,
+        timeout: Duration,
+    ) -> Result<Value, String> {
+        self.request_with_timeout(Method::GET, path, None, timeout)
+            .await?
+            .json::<Value>()
+            .await
+            .map_err(|_| format!("GET {path} returned invalid JSON"))
+    }
+
     pub(crate) async fn get_json(&self, path: &str) -> Result<Value, String> {
         self.request(Method::GET, path, None)
             .await?

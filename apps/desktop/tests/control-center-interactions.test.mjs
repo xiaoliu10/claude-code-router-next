@@ -394,8 +394,13 @@ test('interaction: mixed weekly usage shows matched inputs, outputs and reads wi
   const value = label => body.querySelectorAll('.usage-cell').find(c => c.textContent.includes(label)).querySelector('.usage-num').textContent;
   assert.equal(value('总 tokens（部分记录）'), '224');
   assert.equal(value('缓存命中率（部分记录）'), '75.0%');
-  assert.equal(value('缓存读'), '500');
-  assert.equal(value('输出 tokens'), '75');
+  // The whole summary card shares the covered subset's scope; the note keeps
+  // the full-window cache reads visible for orientation.
+  assert.equal(value('缓存读（部分记录）'), '150');
+  assert.equal(value('输出 tokens（部分记录）'), '24');
+  // Legacy gateway payload without covered cache writes: honest dash.
+  assert.equal(value('缓存写（部分记录）'), '—');
+  assert.match(body.textContent, /全部成功请求的缓存读为 500/);
 });
 
 test('interaction: fail-closed provider rows render the covered subset with a marker and note', async () => {
@@ -545,6 +550,34 @@ test('interaction: opening usage loads the seven-day chart and matching records 
   const dateTable = h.id('usage-body').querySelectorAll('.usage-card').find(n => n.textContent.includes('按日期'));
   assert.match(dateTable.querySelector('tbody').textContent, /2026-09-01/);
   assert.deepEqual(plain(h.calls.filter(c => c.cmd === 'usage_records').at(-1).args), { period: 'all', page: 1, pageSize: 20 });
+});
+
+test('interaction: route filter narrows by requested-route prefix on both panels', async () => {
+  const h = harness({
+    usage_snapshot: ({ period, filters }) => ({
+      period,
+      filterOptions: filters ? { originalModels: ['ccr-sonnet'] } : { clients: ['pi'], providers: ['a'], models: ['m'], originalModels: ['ccr-sonnet', 'ccr-opus'] },
+      totalRequests: filters ? 2 : 45, updatedAt: 1, byDay: [],
+    }),
+    usage_records: ({ period, page, filters }) => ({
+      period, page, total: filters ? 2 : 45,
+      records: filters ? [{ timestamp: '2026-12-15T10:00:00Z', provider: 'a', originalModel: 'ccr-sonnet', model: 'm', upstreamModel: null, modelFamily: 'sonnet', scenarioType: 'default', clientType: 'pi', inputTokens: 1, effectiveInputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, ttftMs: 1, tokensPerSecond: null, durationMs: 2, status: 'success', usageEstimated: false, errorMessage: null }] : [],
+    }),
+  });
+  await openUsage(h);
+  const route = h.id('usage-filters').querySelectorAll('select')[3];
+  assert.deepEqual(route.children.map(o => o.textContent), ['全部', 'ccr-sonnet', 'ccr-opus']);
+  route.value = 'ccr-sonnet'; route.fire('change'); await flush();
+  const lastRec = plain(h.calls.filter(c => c.cmd === 'usage_records').at(-1).args);
+  assert.deepEqual(lastRec, { period: '7d', page: 1, pageSize: 20, filters: { route: 'ccr-sonnet' } });
+  const lastSnap = plain(h.calls.filter(c => c.cmd === 'usage_snapshot' && !c.args.trend && c.args.filters).at(-1).args);
+  assert.deepEqual(lastSnap, { period: '7d', filters: { route: 'ccr-sonnet' } });
+  // A kept value stays selectable even when a later period drops it.
+  route.value = 'ccr-sonnet';
+  const clear = h.id('usage-clear-filters');
+  assert.equal(clear.disabled, false);
+  clear.click(); await flush();
+  assert.deepEqual(plain(h.calls.filter(c => c.cmd === 'usage_records').at(-1).args), { period: '7d', page: 1, pageSize: 20 });
 });
 
 test('interaction: combine, remove and clear usage filters across paging, polling and periods', async () => {

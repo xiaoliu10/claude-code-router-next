@@ -105,6 +105,8 @@ export interface UsageSummary extends CoveredUsage {
   totalCacheCreationInputTokens: number;
   avgTtft: number | null;
   avgTokensPerSecond: number | null;
+  /** Route alias actually requested, before routing (e.g. "ccr-sonnet"). */
+  byOriginalModel: Record<string, SummaryBucket>;
   byModel: Record<string, SummaryBucket>;
   byProvider: Record<string, SummaryBucket>;
   byScenario: Record<string, SummaryBucket>;
@@ -116,6 +118,8 @@ export interface UsageSummary extends CoveredUsage {
 export interface UsageQueryFilters {
   startTime?: string;
   endTime?: string;
+  /** Requested model prefix (original_model), e.g. "ccr-sonnet". */
+  route?: string;
   model?: string;
   provider?: string;
   scenario?: string;
@@ -470,6 +474,13 @@ function buildWhereClause(filters: UsageQueryFilters): QueryWhereClause {
     clauses.push("timestamp <= ?");
     params.push(filters.endTime);
   }
+  if (filters.route) {
+    // Prefix match on the requested route alias. substr()= avoids LIKE
+    // wildcard semantics, so "ccr-sonnet" cannot be broadened by % or _.
+    const route = filters.route.slice(0, MAX_ROUTE_FILTER_LENGTH);
+    clauses.push("substr(original_model, 1, length(?)) = ?");
+    params.push(route, route);
+  }
   if (filters.model) {
     clauses.push("model = ?");
     params.push(filters.model);
@@ -595,7 +606,10 @@ function readSummaryBuckets(
     `)
     .all(...where.params) as SummaryBucketRow[];
 
-  const map: Record<string, SummaryBucket> = {};
+  // Keys such as "__proto__" and "constructor" can come from the raw
+  // client-requested original_model. A null-prototype map keeps every DB key
+  // as an ordinary own property and remains JSON-serializable.
+  const map: Record<string, SummaryBucket> = Object.create(null);
   for (const row of rows) {
     if (row.key == null) continue;
     map[String(row.key)] = {
@@ -630,6 +644,7 @@ function computeSummarySQL(db: SqliteDatabase, filters: UsageQueryFilters): Usag
         COALESCE(SUM(CASE WHEN status = 'success' THEN effective_input_tokens END), 0) AS coveredInputTokens,
         COALESCE(SUM(CASE WHEN status = 'success' AND effective_input_tokens IS NOT NULL THEN output_tokens END), 0) AS coveredOutputTokens,
         COALESCE(SUM(CASE WHEN status = 'success' AND effective_input_tokens IS NOT NULL THEN cache_read_input_tokens END), 0) AS coveredCacheReadTokens,
+        COALESCE(SUM(CASE WHEN status = 'success' AND effective_input_tokens IS NOT NULL THEN cache_creation_input_tokens END), 0) AS coveredCacheCreationTokens,
         ${EFFECTIVE_INPUT_SUM_SQL} AS totalEffectiveInputTokens,
         ${HISTORICAL_INPUT_SUM_SQL} AS totalHistoricalInputTokens,
         COALESCE(SUM(usage_estimated), 0) AS estimatedCount,
@@ -662,6 +677,7 @@ function computeSummarySQL(db: SqliteDatabase, filters: UsageQueryFilters): Usag
     coveredInputTokens: totals.coveredInputTokens,
     coveredOutputTokens: totals.coveredOutputTokens,
     coveredCacheReadTokens: totals.coveredCacheReadTokens,
+    coveredCacheCreationTokens: totals.coveredCacheCreationTokens,
     estimatedCount: totals.estimatedCount,
     totalEffectiveInputTokens: totals.totalEffectiveInputTokens,
     totalHistoricalInputTokens: totals.totalHistoricalInputTokens,
@@ -674,6 +690,11 @@ function computeSummarySQL(db: SqliteDatabase, filters: UsageQueryFilters): Usag
     totalCacheCreationInputTokens: totals.totalCacheCreationInputTokens,
     avgTtft: totals.avgTtft != null ? Math.round(totals.avgTtft) : null,
     avgTokensPerSecond: totals.avgTokensPerSecond != null ? Math.round(totals.avgTokensPerSecond) : null,
+    byOriginalModel: Object.fromEntries(
+      Object.entries(readSummaryBuckets(db, where, "original_model"))
+        .sort(([a], [b]) => a.localeCompare(b))
+        .slice(0, MAX_ORIGINAL_MODEL_BUCKETS)
+    ),
     byModel: readSummaryBuckets(db, where, "model"),
     byProvider: readSummaryBuckets(db, where, "provider"),
     byScenario: readSummaryBuckets(db, where, "scenario_type"),
@@ -708,8 +729,19 @@ export function append(record: UsageRecordInput): void {
 
 // Hard ceiling for a single usage page; the UI requests 20 rows at a time.
 const MAX_PAGE_SIZE = 200;
+// Bound the route prefix filter so a hostile query cannot force SQLite to
+// build an enormous comparison key on every scanned row.
+const MAX_ROUTE_FILTER_LENGTH = 256;
+// Route selectors are an interactive aid; cap pathological DB cardinality so
+// arbitrary client-supplied original_model strings cannot flood the summary
+// payload or render an unusable dropdown. The SQL itself and totals remain exact.
+const MAX_ORIGINAL_MODEL_BUCKETS = 500;
 
-export function query(filters: UsageQueryFilters): UsageQueryResult {
+// Shared paging core for query() and queryPage(). Counting and row fetching
+// stay sub-millisecond; the full-window summary aggregation is what costs
+// seconds on large tables, so callers that do not need it must be able to
+// skip it.
+function queryPageCore(filters: UsageQueryFilters) {
   const db = getDb();
   const where = buildWhereClause(filters);
   const page = Number.isFinite(filters.page) && filters.page! > 0 ? Math.floor(filters.page!) : 1;
@@ -727,15 +759,29 @@ export function query(filters: UsageQueryFilters): UsageQueryResult {
     .prepare(`SELECT * FROM usage_records ${where.sql} ORDER BY timestamp DESC LIMIT ? OFFSET ?`)
     .all(...where.params, pageSize, offset) as UsageRecordRow[];
 
-  const summary = computeSummarySQL(db, filters);
-
   return {
     records: rows.map(toUsageRecord),
-    summary,
     total: totalRow.count,
     page,
     pageSize,
   };
+}
+
+export function query(filters: UsageQueryFilters): UsageQueryResult {
+  return {
+    ...queryPageCore(filters),
+    summary: computeSummarySQL(getDb(), filters),
+  };
+}
+
+/**
+ * Paginated records without the full-window summary. Desktop record tables
+ * call this via `summary=0`: the aggregate scan is pure overhead for a page
+ * of 20 rows and, at ~400k records, blocked the event loop long enough to
+ * trip the client timeout.
+ */
+export function queryPage(filters: UsageQueryFilters): Omit<UsageQueryResult, "summary"> {
+  return queryPageCore(filters);
 }
 
 export function querySummary(startTime?: string, endTime?: string, status?: UsageStatus): UsageSummary {

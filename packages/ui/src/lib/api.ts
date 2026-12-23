@@ -409,7 +409,7 @@ class ApiClient {
 
   // Get usage records with summary
   async getUsage(params?: {
-    startDate?: string; endDate?: string; model?: string;
+    startDate?: string; endDate?: string; model?: string; route?: string;
     provider?: string; scenario?: string; clientType?: string; sessionId?: string;
     status?: "success" | "error";
     page?: number; pageSize?: number;

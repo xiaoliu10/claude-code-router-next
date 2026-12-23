@@ -412,7 +412,7 @@ test("preview: usage dropdown choices lead to matching summary, trend and paged 
   const invoke = Q.createPreviewInvoke()
   const period = "7d"
   const summary = await previewCall(invoke, "usage_snapshot", { period })
-  for (const key of ["clients", "providers", "models"]) assert.ok(summary.filterOptions[key].length > 1)
+  for (const key of ["clients", "providers", "models", "originalModels"]) assert.ok(summary.filterOptions[key].length > 1)
   const sample = (await previewCall(invoke, "usage_records", { period })).records[0]
   const filters = { clientType: sample.clientType, provider: sample.provider, model: sample.model }
   const [filtered, trend, page] = await Promise.all([
