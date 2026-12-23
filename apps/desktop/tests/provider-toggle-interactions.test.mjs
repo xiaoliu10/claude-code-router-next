@@ -43,6 +43,32 @@ test('enable switch reflects the snapshot and writes provider_set_enabled on cha
   assert.equal(Object.keys(writes[0].args).length, 2);
 });
 
+test('provider toggles refresh cached routing warnings without changing the route or draft', async () => {
+  let enabled = true;
+  const h = toggleHarness({
+    routing_snapshot: () => ({
+      providers: [{ name: NAME, enabled, models: ['one', 'two'] }],
+      revision: String(enabled),
+      routes: [{ scope: 'global', field: 'default', target: NAME + ',one', fallback: [] }],
+    }),
+    provider_set_enabled: args => { enabled = args.enabled; },
+  });
+  await flush(); h.id('tab-routing').click(); await flush();
+  const card = h.id('routing-body').querySelector('.route');
+  const add = card.querySelector('.fallback-add');
+  add.querySelector('input').value = NAME + ',two'; add.querySelector('button').click();
+  for (const wanted of [false, true]) {
+    h.id('tab-quota').click();
+    const sw = switchFor(h, NAME); sw.checked = wanted; sw.fire('click'); await flush();
+    h.id('tab-routing').click(); await flush();
+    assert.equal(card.querySelector('.route-input').value, NAME + ',one');
+    assert.equal(card.querySelector('.route-disabled-hint').hidden, wanted);
+    assert.equal(card.querySelector('.fallback-name').textContent.includes('已禁用'), !wanted);
+    assert.equal(card.querySelector('.route-save').disabled, false);
+  }
+  assert.equal(h.calls.some(c => c.cmd === 'routing_save'), false);
+});
+
 test('managed provider keeps the switch disabled so no write can leave the card', async () => {
   const h = toggleHarness();
   await flush();

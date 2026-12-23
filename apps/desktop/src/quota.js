@@ -508,7 +508,7 @@
 
   // ---- Routing tab -------------------------------------------------------
   // Projection contract (docs/design/desktop-control-center.md):
-  // snapshot = {providers:[{name,models:[string]}], routes:[{scope,field,target,fallback}],
+  // snapshot = {providers:[{name,enabled,models:[string]}], routes:[{scope,field,target,fallback}],
   //             familyRouting, fallbackEnabled, revision}
   // save    = routing_save({change:{revision,scope,field,target:string|null,fallback:[string]|null}})
   //           null fallback preserves it; null/empty target clears the override.
@@ -548,6 +548,7 @@
         var o = p && typeof p === 'object' ? p : {};
         return {
           name: toStr(o.name) || '未命名提供方',
+          enabled: o.enabled !== false,
           models: Array.isArray(o.models) ? o.models.filter(function (m) { return typeof m === 'string' && m; }) : [],
         };
       }),
@@ -1501,13 +1502,13 @@
 
   function createPreviewInvoke() {
     var loginStart = false;
-    var projectsPreview = typeof ProjectsUI !== 'undefined' ? ProjectsUI.createPreviewProjects() : null;
     var settingsPreview = typeof GeneralSettingsUI !== 'undefined' ? GeneralSettingsUI.preview() : null;
     var rev = 1;
     var routing = {
       providers: [
-        { name: 'alpha.example.com', models: ['claude-opus-4-5', 'claude-sonnet-4-5'] },
-        { name: 'beta.example.com', models: ['gemini-3-pro', 'glm-5'] },
+        { name: 'alpha.example.com', enabled: true, models: ['claude-opus-4-5', 'claude-sonnet-4-5'] },
+        { name: 'beta.example.com', enabled: true, models: ['gemini-3-pro', 'glm-5'] },
+        { name: 'gamma.example.com', enabled: false, models: ['model'] },
       ],
       routes: [
         { scope: 'global', field: 'default', target: 'alpha.example.com,claude-sonnet-4-5', fallback: ['beta.example.com,gemini-3-pro'] },
@@ -1521,6 +1522,7 @@
       fallbackEnabled: true,
       revision: 'rev-1',
     };
+    var projectsPreview = typeof ProjectsUI !== 'undefined' ? ProjectsUI.createPreviewProjects(routing.providers) : null;
     var previewDay = new Date();
     var clients = {
       clients: [
@@ -1727,6 +1729,8 @@
         if (!target) return Promise.reject(new Error('PROVIDER_UNAVAILABLE'));
         if (target.managed === true) return Promise.reject(new Error('PROVIDER_MANAGED'));
         target.enabled = a.enabled;
+        var routeProvider = routing.providers.find(function (p) { return p.name === a.name; });
+        if (routeProvider) { routeProvider.enabled = a.enabled; bump(); }
         return delay({ name: a.name });
       }
       if (cmd === 'provider_get') {
@@ -1770,7 +1774,7 @@
         if (!row) quotaProviders.push({ name: name, enabled: true, plan: null, status: 'unsupported', message: null, updatedAt: null, windows: [] });
         var route = editing && routing.providers.find(function (p) { return p.name === a.name; });
         if (route) route.models = models;
-        else if (!row || row.enabled) routing.providers.push({ name: name, models: models });
+        else routing.providers.push({ name: name, models: models, enabled: !row || row.enabled });
         bump();
         return delay({ name: name });
       }
@@ -2953,9 +2957,10 @@
 
     function scopeButtons() { return Array.prototype.slice.call(els.routingScopes.querySelectorAll('.scope-btn')); }
 
-    var routeModelChoices = [];
+    var routeModelChoices = [], disabledTargets = new Set();
+    function isDisabledTarget(value) { return disabledTargets.has(value); }
     function routePicker(field, commit) {
-      return globalThis.RouteModelPicker.mount(field, function () { return routeModelChoices; }, commit);
+      return globalThis.RouteModelPicker.mount(field, function () { return routeModelChoices; }, commit, isDisabledTarget);
     }
     function updateChoices(snapshot) {
       var seen = {}, out = [];
@@ -2966,6 +2971,7 @@
         });
       });
       routeModelChoices = out;
+      disabledTargets = globalThis.RouteModelPicker.disabledTargets(snapshot.providers);
       globalThis.RouteModelPicker.refresh(els.routingBody);
       globalThis.RouteModelPicker.refresh(els.aliasAdd);
       els.routeChoices.textContent = '';
@@ -3034,7 +3040,7 @@
         else handle.setAttribute('aria-disabled', 'true');
         li.appendChild(handle);
         li.appendChild(el('span', 'fallback-order', (i + 1) + '.'));
-        li.appendChild(el('span', 'fallback-name', name));
+        li.appendChild(el('span', 'fallback-name', globalThis.RouteModelPicker.label(name, isDisabledTarget)));
         var up = mkBtn('↑', '上移 ' + name, function () { routingCtrl.moveFallback(key, i, -1); });
         up.disabled = i === 0;
         var down = mkBtn('↓', '下移 ' + name, function () { routingCtrl.moveFallback(key, i, 1); });
@@ -3056,6 +3062,7 @@
       // Never rewrite the value of a focused input; that would drop the draft
       // or move the caret mid-typing.
       if (document.activeElement !== refs.target && refs.target.value !== targetVal) refs.target.value = targetVal;
+      globalThis.RouteModelPicker.syncHint(refs.target, isDisabledTarget);
       refs.unset.hidden = targetVal !== '';
       var isDirty = !!draft && !s.isClean(key);
       var saving = s.savingKey === key;
@@ -3068,7 +3075,7 @@
       refs.resetBtn.disabled = s.savingGroups && isModelGroupKey(key);
       refs.root.setAttribute('data-dirty', String(isDirty));
       var list = draft ? draft.fallback : canonicalF;
-      var sig = JSON.stringify(list);
+      var sig = JSON.stringify([list, list.map(isDisabledTarget)]);
       if (refs.lastChips !== sig) { refs.lastChips = sig; renderFallbackChips(refs, key, list); }
       var msgText = '', tone = null;
       if (s.saveError && s.saveError.key === key) msgText = s.saveError.message;
@@ -3155,6 +3162,7 @@
           addInput.title = r.message;
         } else {
           addInput.value = '';
+          globalThis.RouteModelPicker.syncHint(addInput, isDisabledTarget);
           addInput.removeAttribute('aria-invalid');
           addInput.title = '';
           addInput.focus();
@@ -3881,17 +3889,19 @@
     var providerForm = mountProviderForm(invoke, function (name) {
       controller.refreshProvider(name, true);
       credentialsCtrl.refresh(true);
+      refreshRoutingAfterProviderChange();
+    });
+    function refreshRoutingAfterProviderChange() {
       if (!loadedTabs.routing) return;
-      // A snapshot taken before the addition can still be in flight. Wait for
-      // the current routing read/write to finish so its result cannot win.
-      function busy(s) { return s.loading || s.savingKey || s.flagsSaving; }
+      // Wait for any pre-change snapshot or save so its result cannot win.
+      function busy(s) { return s.loading || s.savingKey || s.savingGroups || s.flagsSaving; }
       if (!busy(routingCtrl.state())) { routingCtrl.refresh(); return; }
       var unsubscribe = routingCtrl.subscribe(function (s) {
         if (busy(s)) return;
         unsubscribe();
         routingCtrl.refresh();
       });
-    });
+    }
 
     // While the usage tab stays open, periodically refresh snapshot + records
     // so long sessions see fresh totals. Entering the tab always loads once;
@@ -4008,6 +4018,7 @@
         els.aliasAddMsg.textContent = '';
         els.aliasName.value = '';
         els.aliasTarget.value = '';
+        globalThis.RouteModelPicker.syncHint(els.aliasTarget, isDisabledTarget);
         els.aliasName.focus();
       }
     });
@@ -4094,7 +4105,10 @@
           var wanted = enableSwitch.checked;
           enableSwitch.disabled = true;
           invoke('provider_set_enabled', { name: name, enabled: wanted })
-            .then(function () { controller.refreshProvider(name); })
+            .then(function () {
+              controller.refreshProvider(name);
+              refreshRoutingAfterProviderChange();
+            })
             .catch(function (err) {
               // Roll back the switch; the next snapshot remains authoritative.
               enableSwitch.checked = !wanted;

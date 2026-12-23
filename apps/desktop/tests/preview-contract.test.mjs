@@ -103,6 +103,7 @@ function assertRoutingSnapshot(s, label) {
   assert.ok(Array.isArray(s.providers) && s.providers.length > 0, `${label}: providers listed`)
   for (const p of s.providers) {
     assert.equal(typeof p.name, "string")
+    assert.equal(typeof p.enabled, "boolean")
     assert.ok(Array.isArray(p.models), `${label}: provider.models array`)
     for (const m of p.models) assert.equal(typeof m, "string")
   }
@@ -248,6 +249,17 @@ test("preview: Codex reset requires the listed account revision and rejects stal
   assert.equal((await previewCall(invoke, "codex_reset_credits")).availableCount, 0)
 })
 
+test('preview: disabled routing models remain listed across provider toggles', async () => {
+  const invoke = Q.createPreviewInvoke();
+  const before = await invoke('routing_snapshot');
+  const beta = before.providers.find(p => p.name === 'beta.example.com');
+  await invoke('provider_set_enabled', { name: beta.name, enabled: false });
+  const after = await invoke('routing_snapshot');
+  assert.notEqual(after.revision, before.revision);
+  assert.deepEqual({ ...after.providers.find(p => p.name === beta.name) }, { ...beta, enabled: false });
+  assert.deepEqual(after.routes, before.routes);
+});
+
 test("preview: provider_add returns only the name and updates safe quota and routing projections", async () => {
   const invoke = Q.createPreviewInvoke()
   const provider = { name: 'example.com', baseUrl: 'https://example.com/v1', apiKey: 'test-key', models: ['one'] }
@@ -259,7 +271,7 @@ test("preview: provider_add returns only the name and updates safe quota and rou
   const quota = await invoke('quota_snapshot', { provider: provider.name })
   const routing = await invoke('routing_snapshot')
   assert.equal(quota.providers.filter(p => p.name === provider.name).length, 1)
-  assert.deepEqual(JSON.parse(JSON.stringify(routing.providers.at(-1))), { name: provider.name, models: ['one'] })
+  assert.deepEqual(JSON.parse(JSON.stringify(routing.providers.at(-1))), { name: provider.name, enabled: true, models: ['one'] })
   assert.doesNotMatch(JSON.stringify([added, quota, routing]), /test-key|https:\/\/example\.com/)
 })
 
@@ -278,7 +290,7 @@ test('preview: provider_get projects editable fields and provider_update preserv
   assert.ok(quota.providers.some(p => p.name === change.name))
   assert.equal(quota.providers.filter(p => p.name === provider.name).length, 1)
   const routes = await invoke('routing_snapshot')
-  assert.deepEqual(JSON.parse(JSON.stringify(routes.providers.at(-1))), { name: change.name, models: change.models })
+  assert.deepEqual(JSON.parse(JSON.stringify(routes.providers.at(-1))), { name: change.name, enabled: true, models: change.models })
 })
 
 test('preview: provider_get summarizes protected tuples and omitted transformer keeps the chain', async () => {

@@ -8,7 +8,7 @@
 //! writers still require server-side concurrency support for atomic protection.
 
 mod historical_usage;
-use crate::api::{AdminClient, ConditionalSaveError, TargetCatalog};
+use crate::api::{AdminClient, ConditionalSaveError, RoutingProvider, TargetCatalog};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
@@ -76,12 +76,6 @@ pub struct RoutingRoute {
     pub field: String,
     pub target: Option<String>,
     pub fallback: Vec<String>,
-}
-
-#[derive(Serialize, Clone, Debug)]
-pub struct RoutingProvider {
-    pub name: String,
-    pub models: Vec<String>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -897,13 +891,7 @@ fn routing_snapshot_from(config: &Value) -> RoutingSnapshot {
         .and_then(Value::as_bool)
         .unwrap_or(false);
     RoutingSnapshot {
-        providers: crate::api::providers(config)
-            .into_iter()
-            .map(|provider| RoutingProvider {
-                name: provider.name,
-                models: provider.models,
-            })
-            .collect(),
+        providers: crate::api::routing_providers(config),
         routes,
         family_routing: router
             .and_then(|router| router.get("enableFamilyRouting"))
@@ -1725,11 +1713,13 @@ mod tests {
     #[test]
     fn snapshot_projects_all_scopes_flags_and_revision() {
         let snapshot = routing_snapshot_from(&config());
-        assert_eq!(snapshot.providers.len(), 1);
+        assert_eq!(snapshot.providers.len(), 2);
         assert_eq!(snapshot.providers[0].name, "alpha");
+        assert!(snapshot.providers[0].enabled);
+        assert_eq!(snapshot.providers[1].name, "beta");
+        assert_eq!(snapshot.providers[1].models, ["three"]);
+        assert!(!snapshot.providers[1].enabled);
         assert!(snapshot.family_routing);
-        // Disabled providers stay valid as fallback owners server-side, so the
-        // list is projected verbatim even though beta is filtered elsewhere.
         assert_eq!(
             route(&snapshot, "global", "default").fallback,
             ["alpha,two", "beta,three"]
@@ -1896,10 +1886,10 @@ mod tests {
         let revision = revision_of(&original);
         let mut expected = original.clone();
         expected["Router"]["families"]["opus"]["think"] = json!("alpha,one");
-        expected["Router"]["families"]["opus"]["fallback"]["think"] = json!(["alpha,two"]);
+        expected["Router"]["families"]["opus"]["fallback"]["think"] = json!(["beta,three", "alpha,two"]);
         expected["Router"]["families"]["sonnet"] = json!({"default": "alpha,two"});
         let mut opus = group_change(&revision, "opus", "think", "alpha,one");
-        opus.fallback = Some(vec!["alpha,two".into()]);
+        opus.fallback = Some(vec!["beta,three".into(), "alpha,two".into()]);
         let changes = vec![
             opus,
             group_change(&revision, "sonnet", "default", "alpha,two"),
@@ -2484,6 +2474,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn save_disabled_target_and_reordered_fallback_survive_reenable() {
+        let original = config();
+        let mut expected = original.clone();
+        expected["Router"]["default"] = json!("beta,three");
+        expected["fallback"]["default"] = json!(["beta,three", "alpha,two"]);
+        let mock = config_mock(
+            vec![
+                response(original.clone()),
+                response(json!({ "success": true })),
+                response(expected.clone()),
+            ],
+            &original,
+        );
+        let service = ControlService::new(Some(mock.client()));
+        let mut change = group_change(&revision_of(&original), "global", "default", "beta,three");
+        change.fallback = Some(vec!["beta,three".into(), "alpha,two".into()]);
+        let saved = service.routing_save(change).await.unwrap();
+        let requests = mock.finish().await;
+        let envelope: Value =
+            serde_json::from_str(requests[1].split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(envelope["config"], expected);
+        assert!(!saved.providers[1].enabled);
+        expected["Providers"][1]["enabled"] = json!(true);
+        let restored = routing_snapshot_from(&expected);
+        assert!(restored.providers[1].enabled);
+        assert_eq!(restored.routes, saved.routes);
+    }
+
+    #[tokio::test]
     async fn save_rejects_stale_unavailable_and_malformed_without_posting() {
         // Stale revision: config fetched, nothing posted.
         let mock = Mock::new(vec![response(config())]);
@@ -2503,11 +2522,11 @@ mod tests {
         assert_eq!(mock.finish().await.len(), 1);
 
         // Unavailable target and fallback entries: validated after the fresh
-        // fetch, still no post (beta is disabled, ghost models do not exist).
-        for (target, fallback) in [
-            (Some("alpha,ghost".to_string()), None),
-            (None, Some(vec!["beta,three".to_string()])),
-            (Some("beta,three".to_string()), None),
+        // fetch, still no post, even when the provider is disabled.
+        for (target, fallback, expected_reason) in [
+            (Some("alpha,ghost".into()), None, "does not list model"),
+            (None, Some(vec!["beta,ghost".into()]), "does not list model"),
+            (Some("unknown,three".into()), None, "is not configured"),
         ] {
             let mock = Mock::new(vec![response(config())]);
             let service = ControlService::new(Some(mock.client()));
@@ -2524,12 +2543,6 @@ mod tests {
                 .unwrap_err();
             assert!(error.starts_with("Routing choice \""), "{error}");
             assert!(error.contains("is no longer available"), "{error}");
-            // The reason distinguishes a disabled provider from a missing model.
-            let expected_reason = if error.contains("beta,three") {
-                "is disabled"
-            } else {
-                "does not list model"
-            };
             assert!(error.contains(expected_reason), "{error}");
             assert_eq!(mock.finish().await.len(), 1);
         }

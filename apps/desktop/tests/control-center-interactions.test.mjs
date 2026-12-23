@@ -243,6 +243,40 @@ test('routing refresh invalidates a removed candidate and Escape on the trigger 
   assert.equal(field.getAttribute('aria-expanded'), 'false');
 });
 
+test('disabled routing choices stay editable and save raw targets in fallback order', async () => {
+  const h = harness(); await flush();
+  h.route.providers.push({ name: 'beta', enabled: false, models: ['three', 'four'] });
+  h.route.routes[0].fallback = ['alpha,two'];
+  h.id('tab-routing').click(); await flush();
+  const card = h.id('routing-body').children[0];
+  const add = card.querySelector('.fallback-add');
+  function choose(field, value) {
+    field.click();
+    const option = field.parentNode.querySelectorAll('.model-picker-option').find(o => o.textContent.startsWith(value));
+    assert.match(option.textContent, /已禁用.*跳过/);
+    option.click();
+    assert.equal(field.value, value);
+    assert.match(field.parentNode.querySelector('.route-disabled-hint').textContent, /已禁用.*跳过/);
+  }
+  const target = card.querySelector('.route-input');
+  choose(target, 'beta,three');
+  choose(add.querySelector('input'), 'beta,four');
+  add.querySelector('button').click();
+  assert.ok(add.querySelector('.route-disabled-hint').hidden);
+  card.querySelectorAll('.fallback-item')[1].querySelector('button').click();
+  assert.match(card.querySelector('.fallback-name').textContent, /beta,four.*已禁用.*跳过/);
+  card.querySelector('.route-save').click(); await flush();
+  const saved = h.calls.find(c => c.cmd === 'routing_save').args.change;
+  assert.equal(saved.target, 'beta,three');
+  assert.deepEqual(Array.from(saved.fallback), ['beta,four', 'alpha,two']);
+  h.route.providers[1].enabled = true; h.route.revision = '3';
+  h.id('routing-refresh').click(); await flush();
+  assert.equal(target.value, 'beta,three');
+  assert.ok(target.parentNode.querySelector('.route-disabled-hint').hidden);
+  assert.equal(card.querySelector('.fallback-name').textContent, 'beta,four');
+  assert.equal(h.calls.filter(c => c.cmd === 'routing_save').length, 1);
+});
+
 test('interaction: fallback add fires once, keyboard add, move/remove and explicit save', async () => {
   const h = harness(); await flush(); h.id('tab-routing').click(); await flush();
   const card = h.id('routing-body').children[0];
