@@ -529,12 +529,19 @@ test("preview: plugin DTOs model partial catalog, install/update, safe actions a
   const inventory = await previewCall(invoke, "plugin_inventory")
   assert.deepEqual(Object.keys(inventory), ["plugins"])
   for (const row of inventory.plugins) {
-    const { connectionState, ...required } = row
+    const { connectionState, models, ...required } = row
     assert.deepEqual(Object.keys(required), ["id", "name", "version", "loaded", "actions"])
     assert.ok(Array.isArray(row.actions))
-    assert.ok(connectionState === undefined || ["connected", "disconnected", "unknown"].includes(connectionState))
+    assert.ok(connectionState === undefined || ["connected", "disconnected", "unknown", "configured"].includes(connectionState))
+    // A catalog is a de-duplicated list of non-empty ids, or absent.
+    assert.ok(models === undefined || (Array.isArray(models) && models.every(id => typeof id === "string" && id.trim()) && new Set(models).size === models.length))
   }
   assert.equal(inventory.plugins.find(row => row.id === "codex").connectionState, "connected")
+  assert.deepEqual([...inventory.plugins.find(row => row.id === "codex").models], ["gpt-5", "gpt-5-codex"])
+  // WorkBuddy reports configuration only; the preview never claims a login.
+  const workbuddy = inventory.plugins.find(row => row.id === "workbuddy")
+  assert.equal(workbuddy.connectionState, "configured")
+  assert.deepEqual([...workbuddy.models], ["auto"])
   assert.ok(inventory.plugins.some(row => row.loaded && row.actions.includes("usage")))
   assert.ok(inventory.plugins.some(row => !row.loaded && row.actions.length === 0))
   const catalog = await previewCall(invoke, "plugin_catalog")
@@ -562,6 +569,8 @@ test("preview: plugin DTOs model partial catalog, install/update, safe actions a
   assert.equal(beforeStart.plugins.find(row => row.id === "gemini-oauth").loaded, false)
   assert.equal(beforeStart.plugins.find(row => row.id === "codex").version, update.installedVersion)
   assert.equal(beforeStart.plugins.find(row => row.id === "codex").connectionState, "disconnected")
+  // A disconnect must not leave the previous catalog on screen.
+  assert.equal(beforeStart.plugins.find(row => row.id === "codex").models, undefined)
   await previewCall(invoke, "service_action", { action: "stop" })
   await previewCall(invoke, "service_action", { action: "start" })
   const afterStart = await previewCall(invoke, "plugin_inventory")
