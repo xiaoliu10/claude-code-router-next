@@ -66,7 +66,12 @@
   function normalizeWindow(w) {
     var s = w && typeof w === 'object' ? w : {};
     // expiresAt is a package expiry (dedicated credits), not a reset.
-    return { label: toStr(s.label), used: toNum(s.used), limit: toNum(s.limit), remaining: toNum(s.remaining), unit: toStr(s.unit), resetAt: toStr(s.resetAt), ...(toStr(s.expiresAt) ? { expiresAt: toStr(s.expiresAt) } : {}) };
+    return {
+      label: toStr(s.label), used: toNum(s.used), limit: toNum(s.limit), remaining: toNum(s.remaining),
+      unit: toStr(s.unit), resetAt: toStr(s.resetAt),
+      ...(s.isBalance === true ? { isBalance: true } : {}),
+      ...(toStr(s.expiresAt) ? { expiresAt: toStr(s.expiresAt) } : {}),
+    };
   }
   function normalizeStepPlan(s) {
     var state = ['known', 'partial', 'stale'].includes(s.state) ? s.state : 'unavailable';
@@ -179,13 +184,19 @@
     else if (remaining !== null) parts.push('剩余 ' + formatAmount(remaining) + suffix);
     else if (used !== null) parts.push('已用 ' + formatAmount(used) + suffix);
     else if (limit !== null) parts.push('总额度 ' + formatAmount(limit) + suffix);
+    var timing = describeWindowTiming(w, now);
+    if (timing) parts.push(timing);
+    return parts.length ? parts.join(' · ') : '暂无数据';
+  }
+  function describeWindowTiming(w, now) {
+    var parts = [];
     var reset = formatResetTime(w.resetAt, now);
     if (reset) parts.push('重置 ' + reset.absolute + (reset.relative ? '（' + reset.relative + '）' : ''));
     // A package expiry (e.g. dedicated credits) is not a replenishment: it
     // must never render with the reset wording.
     var expiry = formatResetTime(w.expiresAt, now);
     if (expiry) parts.push('到期 ' + expiry.absolute + (expiry.relative ? '（' + expiry.relative + '）' : ''));
-    return parts.length ? parts.join(' · ') : '暂无数据';
+    return parts.join(' · ');
   }
 
 
@@ -2213,23 +2224,33 @@
 
   function buildWindow(win) {
     var label = toStr(win.label) || '用量';
+    if (win.isBalance === true && win.unit === 'CNY' && win.remaining !== null) {
+      // Match ProviderList: 50 CNY is a visual reference, not a spending cap.
+      var balance = win.remaining;
+      var width = Math.min(100, Math.max(0, balance / 50 * 100));
+      var level = balance < 10 ? 'balance-low' : balance < 50 ? 'balance-warn' : 'balance-ok';
+      return buildQuotaMeter(label, width, '¥' + balance.toFixed(2), describeWindowTiming(win), level);
+    }
     var pct = computePercent(win);
     return buildQuotaMeter(label, pct, formatPercent(pct) || '', describeWindow(win));
   }
 
-  function buildQuotaMeter(label, pct, pctText, meta) {
+  function buildQuotaMeter(label, pct, pctText, meta, balanceLevel) {
     var li = el('li', 'window');
     var top = el('div', 'window-top');
     top.appendChild(el('span', 'window-label', label));
-    top.appendChild(el('span', 'window-pct', pctText || ''));
+    var amount = el('span', 'window-pct', pctText || '');
+    if (balanceLevel) amount.setAttribute('data-level', balanceLevel);
+    top.appendChild(amount);
     li.appendChild(top);
     if (pct !== null) {
       var meter = document.createElement('progress');
       meter.className = 'meter';
       meter.setAttribute('max', '100');
       meter.setAttribute('value', String(pct));
-      meter.setAttribute('data-level', pct >= 90 ? 'high' : 'normal');
-      meter.setAttribute('aria-label', label + ' 已用');
+      meter.setAttribute('data-level', balanceLevel || (pct >= 90 ? 'high' : 'normal'));
+      meter.setAttribute('aria-label', balanceLevel ? label : label + ' 已用');
+      if (balanceLevel) meter.setAttribute('aria-valuetext', pctText);
       li.appendChild(meter);
     }
     if (meta) li.appendChild(el('div', 'window-meta', meta));
