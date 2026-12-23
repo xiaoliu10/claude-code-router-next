@@ -3,6 +3,7 @@ import { captureInputUsage, startInputUsageCapture } from "../ccr/effective-inpu
 import { UnifiedChatRequest, MessageContent } from "@/types/llm";
 import { Transformer } from "@/types/transformer";
 import {
+  parseJsonText,
   parseResponseJson,
   peekBodyForSSE,
   readBodyForSSE,
@@ -1137,18 +1138,100 @@ export class OpenAIResponsesTransformer implements Transformer {
         },
       });
     }
-    // Non-stream: assume OpenAI Chat JSON → wrap in Responses API shape
+    // Non-stream: preserve whichever upstream JSON shape actually arrived.
+    // This branch used to assume OpenAI Chat JSON for every body. An Anthropic
+    // /v1/messages payload has no `choices`, so wrapChatInResponses produced an
+    // empty assistant message: text, thinking and tool_use were silently
+    // dropped while usage still mapped — a 200 with no content for the client.
+    let text: string;
     try {
-      const json = await parseResponseJson(response);
-      const format = json.type === "message" ? (context?.provider?.cacheMode === "inclusive" ? "anthropic-inclusive" : "anthropic") :
-        json.object === "response" ? "responses" : "chat";
-      captureInputUsage(startInputUsageCapture(context?.req, format), json.usage);
-      return new Response(JSON.stringify(this.wrapChatInResponses(json)), {
-        headers: { "Content-Type": "application/json" },
+      text = await response.text();
+    } catch {
+      return response;
+    }
+    let json: any;
+    try {
+      json = parseJsonText(text, response.status);
+    } catch {
+      // Not JSON (mislabeled SSE or a plain-text error): hand the untouched
+      // body back so formatResponse can still classify and stream it.
+      return this.passthrough(text, response);
+    }
+    if (json === null || typeof json !== "object" || Array.isArray(json)) {
+      // A degenerate body (null, array, scalar) has no shape to wrap. Returning
+      // it untouched avoids both a fabricated empty success and the TypeError
+      // an unguarded wrap used to throw out of this method.
+      return this.passthrough(text, response);
+    }
+    const format = json.type === "message"
+      ? (context?.provider?.cacheMode === "inclusive" ? "anthropic-inclusive" : "anthropic")
+      : json.object === "response" ? "responses" : "chat";
+    captureInputUsage(startInputUsageCapture(context?.req, format), json.usage);
+    // An Anthropic message without content blocks is a legitimately empty
+    // answer, so it still takes the Anthropic path (empty output, upstream
+    // status kept) instead of the chat wrap that fabricates an empty message.
+    const anthropicBlocks = json.type !== "message"
+      ? null
+      : Array.isArray(json.content)
+        ? json.content
+        : typeof json.content === "string"
+          ? [{ type: "text", text: json.content }]
+          : [];
+    if (anthropicBlocks) {
+      return new Response(
+        JSON.stringify(this.wrapAnthropicInResponses(json, anthropicBlocks)),
+        {
+          status: response.status,
+          headers: { "Content-Type": "application/json" },
+        }
+      );
+    }
+    // Anything that is already the client's own protocol, or that reports a
+    // failure, must reach the client unchanged: wrapping it into a successful
+    // Responses envelope hides the failure behind an empty 200.
+    if (json.type === "error" || json.object === "response" || this.isErrorEnvelope(json)) {
+      return this.passthrough(text, response);
+    }
+    return new Response(JSON.stringify(this.wrapChatInResponses(json)), {
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  /**
+   * Hand an upstream body back untouched, preserving status, statusText and
+   * headers. A null-body status (204/205/304) rejects a body in the Response
+   * constructor, so fall back to the original response: nothing may throw out
+   * of transformResponseIn, where the caller has no try/catch and a throw costs
+   * a spurious upstream retry plus fallback.
+   */
+  private passthrough(text: string, response: Response): Response {
+    try {
+      return new Response(text, {
+        status: response.status,
+        statusText: response.statusText,
+        headers: response.headers,
       });
     } catch {
       return response;
     }
+  }
+
+  /**
+   * A body whose only meaningful content is a failure: a non-null object/string
+   * `error` with no non-empty success shape to convert. Such a body must stay an
+   * error instead of being wrapped into an empty successful Responses envelope.
+   *
+   * An EMPTY success array does not count as a success shape: upstreams that
+   * report a failure alongside `choices: []` / `output: []` / `content: []` are
+   * still failures, and wrapping them would hide the error behind an empty 200.
+   */
+  private isErrorEnvelope(json: any): boolean {
+    if (json.error == null) return false;
+    if (typeof json.error !== "object" && typeof json.error !== "string") return false;
+    const hasContent = Array.isArray(json.content) && json.content.length > 0;
+    const hasChoices = Array.isArray(json.choices) && json.choices.length > 0;
+    const hasOutput = Array.isArray(json.output) && json.output.length > 0;
+    return !hasContent && !hasChoices && !hasOutput;
   }
 
   /**
@@ -1678,8 +1761,96 @@ export class OpenAIResponsesTransformer implements Transformer {
     });
   }
 
+  /**
+   * Wrap a non-stream Anthropic /v1/messages body in the Responses API shape.
+   *
+   * Item shapes mirror convertAnthropicStreamToResponsesAPI so a client sees
+   * the same structure whether the upstream streamed or not: one reasoning item
+   * (cumulative thinking), one message item (cumulative text) and one
+   * function_call item per tool_use block, all in first-appearance order.
+   * Unknown block types (server_tool_use, redacted_thinking, ...) are skipped,
+   * exactly as the streaming converter skips them.
+   */
+  private wrapAnthropicInResponses(message: any, blocks: any[]): any {
+    const responseId = typeof message?.id === "string" && message.id
+      ? message.id
+      : `resp_${Date.now()}`;
+    const output: any[] = [];
+    let messageItem: any = null;
+    let reasoningItem: any = null;
+    let text = "";
+    let thinking = "";
+
+    for (const block of blocks) {
+      if (!block || typeof block !== "object") continue;
+
+      if (block.type === "thinking") {
+        if (!reasoningItem) {
+          reasoningItem = {
+            id: `rs_${responseId}`,
+            type: "reasoning",
+            status: "completed",
+            summary: [],
+          };
+          output.push(reasoningItem);
+        }
+        thinking += typeof block.thinking === "string" ? block.thinking : "";
+        reasoningItem.summary = [{ type: "summary_text", text: thinking }];
+        continue;
+      }
+
+      if (block.type === "text") {
+        if (!messageItem) {
+          messageItem = {
+            id: `${responseId}_msg`,
+            type: "message",
+            status: "completed",
+            role: "assistant",
+            content: [],
+          };
+          output.push(messageItem);
+        }
+        text += typeof block.text === "string" ? block.text : "";
+        messageItem.content = [{ type: "output_text", text }];
+        continue;
+      }
+
+      if (block.type === "tool_use") {
+        const callId = typeof block.id === "string" && block.id
+          ? block.id
+          : `call_${output.length}`;
+        output.push({
+          id: callId,
+          type: "function_call",
+          status: "completed",
+          call_id: callId,
+          name: typeof block.name === "string" ? block.name : "",
+          // Anthropic sends an object, but a gateway may already hand back
+          // serialized JSON; re-stringifying it would double-encode.
+          arguments: typeof block.input === "string"
+            ? block.input
+            : JSON.stringify(block.input ?? {}),
+        });
+      }
+    }
+
+    return {
+      id: responseId,
+      object: "response",
+      created_at: Math.floor(Date.now() / 1000),
+      status: "completed",
+      model: message?.model,
+      output,
+      usage: message?.usage
+        ? { ...this.buildResponsesUsage(message.usage) }
+        : undefined,
+    };
+  }
+
   private wrapChatInResponses(chatJson: any): any {
-    const choice = chatJson?.choices?.[0];
+    // Callers pass a non-null JSON object (the degenerate-body branch returns
+    // earlier), so no optional chaining on chatJson itself.
+    const choice = chatJson.choices?.[0];
     const output: any[] = [];
 
     // Text message output
