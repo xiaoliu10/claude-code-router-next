@@ -839,6 +839,12 @@ async function handleFallback(
           const newBody = { ...(req.body as any) };
           newBody.model = fbModel;
 
+          // The fallback attempt runs against a COPY of the request below, while
+          // the onResponse verdict reads the ORIGINAL one. Clear the streaming
+          // verdict state on the original here, or a previous provider's error
+          // frame would veto a turn this provider actually completed.
+          resetStreamVerdictState(req);
+
           // Create new request object with updated provider and body
           const newReq = {
             ...req,
@@ -935,6 +941,9 @@ async function handleFallback(
 
           // Write back to original req so onResponse hook records correct provider/model
           req.sourceInputUsage = newReq.sourceInputUsage;
+          // The attempt that served the answer owns the verdict: its conversion
+          // wrote the streaming markers to newReq, not to req.
+          adoptStreamVerdictState(req, newReq);
           req.provider = fbProviderName;
           req.body = newBody;
 
@@ -1130,6 +1139,39 @@ async function processRequestTransformers(
   }
 
   return { requestBody, config, bypass };
+}
+
+/**
+ * Clear the per-attempt streaming verdict markers the Anthropic conversion
+ * writes and the onResponse hook reads. Called at the FALLBACK boundary: the
+ * next attempt is spread onto a COPY of this request, so an attempt that skips
+ * the conversion entirely (transformer bypass) never runs the code that would
+ * reset these, and would otherwise be judged by the PREVIOUS provider's error
+ * frame. Retries inside one provider are covered by the reset at the top of
+ * transformResponseIn instead.
+ */
+function resetStreamVerdictState(req: any): void {
+  if (!req) return;
+  req.sseError = undefined;
+  req.sseErrorAfterCleanFinish = false;
+  req.inputUsageSynthesized = false;
+  req.contentDelivered = false;
+}
+
+/**
+ * Carry the ADOPTED attempt's streaming verdict onto the request the onResponse
+ * hook reads. A fallback runs its response transformers against a spread COPY
+ * (`newReq`) while the verdict, the health bookkeeping and the usage row are all
+ * computed from the ORIGINAL request. Without this write-back a fallback whose
+ * own stream truncated is booked as a success, because the original never sees
+ * the error frame, the delivery stamp or the synthesised-input marker.
+ */
+function adoptStreamVerdictState(target: any, attempt: any): void {
+  if (!target || !attempt) return;
+  target.sseError = attempt.sseError;
+  target.sseErrorAfterCleanFinish = attempt.sseErrorAfterCleanFinish;
+  target.contentDelivered = attempt.contentDelivered;
+  target.inputUsageSynthesized = attempt.inputUsageSynthesized;
 }
 
 /**
