@@ -20,3 +20,4 @@ packages/ui/src/utils/params.d.ts
 # AI agent session state (never commit)
 .claude/memory/
 .pi/
+.desktop-carry/

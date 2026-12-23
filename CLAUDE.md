@@ -194,6 +194,8 @@ When releasing a new version, keep changelog records in three places consistent:
 
 Release checklist: bump the `version` in all 6 `package.json` files (root + 5 packages) to the same value, prepend a new section to `CHANGELOG.md`, add the new top row to both README tables, and if either table now exceeds 10 rows move the oldest rows into `CHANGELOG-archive.md`.
 
+**Desktop shipping gate**: `scripts/release.sh` also runs the Desktop scope gate before publishing (`scripts/release-scope.mjs`): behaviour changes in `packages/core/src` or `packages/shared/src` require a Desktop version bump in the same release (comment/blank-line-only diffs are exempt), and an unchanged Desktop bundle must carry the previous signed `desktop-update.json` forward via `scripts/desktop-update-manifest.mjs carry --tag <tag> --upload`. Documented override: `DESKTOP_SCOPE_ACK="<reason>"`. After the release is live, run `node scripts/desktop-update-manifest.mjs verify-feed` to assert the fixed updater feed serves the manifest.
+
 **Automated gate**: `scripts/release.sh` runs `validate_release_docs` before publishing anything (all modes, including dry-run). It aborts the release unless: all 6 `package.json` versions equal the version being released, `CHANGELOG.md` has a non-empty `## [<version>]` section, both README tables have a `| **v<version>** |` row, and the version is strictly greater than the latest published on npm (numeric per-segment compare; skipped with a warning if the registry is unreachable).
 
 ### Version numbering
