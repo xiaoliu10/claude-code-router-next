@@ -664,13 +664,21 @@ export function registerRequestPipeline(serverInstance: any, config: any): void 
       // (thrown before the stream is forwarded) and a genuine error-only stream
       // are still judged as failures here.
       const contentDelivered = req.contentDelivered === true;
+      // An error frame is only noise when the upstream had already signalled a
+      // clean terminal finish. Without that signal the error ENDED the stream:
+      // the client received a partial answer, so the turn must not be booked as
+      // a success — that is what left the usage row without confirmable input
+      // while the provider card stayed green.
+      const sseTruncated = Boolean(hasSseError) && req.sseErrorAfterCleanFinish !== true;
       let chatError: string | undefined;
       if (chat) {
         if (chat.streamError) chatError = chat.streamErrorCode ? `Chat stream returned an error (${chat.streamErrorCode})` : "Chat stream returned an error";
         else if (hardFailed) chatError = `Chat upstream request failed (HTTP ${reply.statusCode})`;
         else if (!chat.finished) chatError = "Chat completion ended without a finish_reason";
       }
-      const isFailedRequest = Boolean(chatError) || hardFailed || (hasSseError && !hasOutputTokens && !contentDelivered);
+      const isFailedRequest =
+        Boolean(chatError) || hardFailed || sseTruncated ||
+        (hasSseError && !hasOutputTokens && !contentDelivered);
       if (isFailedRequest) {
         errorMessage = chatError || req.errorMessage || reply.errorMessage || (req.error?.message || req.error?.toString?.() || undefined);
         if (hasSseError) {
@@ -753,8 +761,15 @@ export function registerRequestPipeline(serverInstance: any, config: any): void 
       //    everywhere. (The record may still be labelled estimated from other
       //    sources — a provider-reported estimate is not gated on the record's
       //    status, though a hard HTTP failure suppresses it too.)
-      const inputIsRouterEstimate = !isFailedRequest && !reportedInputTokens && !chat &&
-        rawInputTokens > 0 && effectiveInput.effectiveInputTokens === null;
+      // `!reportedInputTokens` alone misses the Chat-to-Anthropic conversion: when
+      // the upstream never reported usage, the transformer synthesises a
+      // message_start carrying the router's tokenCount. That value lands in the
+      // session usage cache and is indistinguishable from a provider counter, so
+      // trust the transformer's marker too — an estimate must never pose as
+      // reported usage.
+      const inputIsRouterEstimate = !isFailedRequest && !chat &&
+        rawInputTokens > 0 && effectiveInput.effectiveInputTokens === null &&
+        (!reportedInputTokens || req.inputUsageSynthesized === true);
       appendUsage({
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         timestamp: new Date().toISOString(),

@@ -20,6 +20,184 @@ export function usageTokens(row: UsageTokenCounts) {
   };
 }
 
+export interface UsageBreakdownRow {
+  inputTokens: number;
+  effectiveInputTokens?: number | null;
+  historicalInputTokens?: number | null;
+  outputTokens: number;
+  cacheReadInputTokens?: number | null;
+  cacheCreationInputTokens?: number | null;
+  coveredRequests?: number;
+  successCount?: number;
+  coveredInputTokens?: number;
+  coveredOutputTokens?: number;
+  coveredCacheReadTokens?: number;
+}
+
+export interface UsageBreakdown {
+  cacheMissInput: number | null;
+  cacheRead: number | null;
+  output: number | null;
+  total: number | null;
+  scope: "exact" | "historical" | "covered-subset" | "none";
+  /** Present only for the covered-subset scope, for the tooltip coverage note. */
+  coverage?: { requests: number; total: number };
+}
+
+const isCount = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+/**
+ * Whether the values a bucket displays are the complete figures for that
+ * bucket or only the confirmable covered subset. This is the single source of
+ * truth for the "*" marker: it follows the CALIBER that produced the number,
+ * never the mere absence of an input total. A bucket that cannot resolve input
+ * at all still reports complete cache reads and output, so it is not partial.
+ */
+export function isBreakdownPartial(breakdown: UsageBreakdown): boolean {
+  return breakdown.scope === "covered-subset";
+}
+
+/**
+ * One display caliber for a single summary bucket (day / model / provider ...).
+ * All four values always come from the SAME caliber, in this priority order:
+ *
+ * 1. "exact" -- the gateway's per-bucket effective input sum is available.
+ * 2. "historical" -- the historical input sum recovered the bucket; this is a
+ *    COMPLETE total and must never be marked partial.
+ * 3. "covered-subset" -- fall back to the covered-request sums. When
+ *    coveredRequests === successCount the subset is actually the whole bucket,
+ *    yet the backend still reports effective as NULL, which is a contradictory
+ *    state we cannot resolve on the frontend; showing the subset numbers with
+ *    the partial marker is the conservative, honest choice there.
+ * 4. "none" -- everything null, rendered as an honest dash.
+ *
+ * Unknown is never treated as 0: a missing/invalid required field degrades the
+ * whole bucket to the next caliber (or none). A gateway that predates the
+ * inclusive column sends neither the effective nor the historical field;
+ * mirroring usageTokens(), such a row keeps the legacy convention -- with no
+ * cache activity both conventions agree, so inputTokens IS the inclusive total
+ * -- instead of losing numbers the previous chart used to render.
+ */
+export function displayedUsageBreakdown(row: UsageBreakdownRow): UsageBreakdown {
+  const output = row.outputTokens;
+  // Mirror usageTokens(): an absent cache bucket means no cache activity was
+  // recorded rather than unknown, so the legacy convention can still apply.
+  const read = row.cacheReadInputTokens ?? 0;
+  const write = row.cacheCreationInputTokens ?? 0;
+  if (isCount(output) && isCount(read)) {
+    // Gate kept identical to usageTokens() on purpose: diverging here would let
+    // the chart and the summary card report two different totals for one row.
+    if (
+      row.effectiveInputTokens === undefined &&
+      read === 0 && write === 0 && isCount(row.inputTokens)
+    ) {
+      return {
+        cacheMissInput: row.inputTokens,
+        cacheRead: 0,
+        output,
+        total: row.inputTokens + output,
+        scope: "exact",
+      };
+    }
+    if (isCount(row.effectiveInputTokens) && read <= row.effectiveInputTokens) {
+      return {
+        cacheMissInput: row.effectiveInputTokens - read,
+        cacheRead: read,
+        output,
+        total: row.effectiveInputTokens + output,
+        scope: "exact",
+      };
+    }
+    if (isCount(row.historicalInputTokens) && read <= row.historicalInputTokens) {
+      return {
+        cacheMissInput: row.historicalInputTokens - read,
+        cacheRead: read,
+        output,
+        total: row.historicalInputTokens + output,
+        scope: "historical",
+      };
+    }
+  }
+  const { coveredRequests: n, coveredInputTokens: input, coveredOutputTokens: covOut, coveredCacheReadTokens: covRead, successCount } = row;
+  if (isCount(n) && n > 0 && isCount(input) && isCount(covOut) && isCount(covRead) && covRead <= input) {
+    return {
+      cacheMissInput: input - covRead,
+      cacheRead: covRead,
+      output: covOut,
+      total: input + covOut,
+      scope: "covered-subset",
+      // The coverage note needs the bucket's request total; omit it when the
+      // gateway did not send a usable successCount rather than inventing one.
+      ...(isCount(successCount) ? { coverage: { requests: n, total: successCount } } : {}),
+    };
+  }
+  // Nothing on the input side is confirmable. Keep the raw cache read and
+  // output the chart can still honestly draw (the previous tooltip showed
+  // them) and dash only the two columns that are genuinely unknown.
+  return {
+    cacheMissInput: null,
+    cacheRead: isCount(read) ? read : null,
+    output: isCount(output) ? output : null,
+    total: null,
+    scope: "none",
+  };
+}
+
+export interface ChartSeriesEntry {
+  key: string;
+  breakdown: UsageBreakdown;
+  /** Bar height / ranking value in the chart's single unit. Null means the
+   *  bucket cannot be measured in that unit at all -- never a fabricated 0. */
+  chartValue: number | null;
+}
+
+/**
+ * The one quantity a chart is drawn in.
+ *
+ * `total` is the preferred caliber. The other two are the raw calibers the two
+ * charts historically fell back to, and BOTH are complete per-bucket figures
+ * (the gateway sums every success row's output / cache read regardless of
+ * whether its input is confirmable), so a fallback value is never a subset.
+ */
+export type ChartUnit = "total" | "output" | "cache-read-plus-output";
+
+/**
+ * Chart series for a bucket map, keeping the "one unit per chart" invariant:
+ * if EVERY bucket can produce a total (exact, historical or covered-subset),
+ * the whole chart is drawn in total-token caliber; otherwise the whole chart
+ * falls back to the given raw caliber. Mixed units within one chart are never
+ * allowed, and the fallback deliberately reads RAW bucket fields rather than a
+ * bucket's own caliber, so one bucket's covered subset can never be compared
+ * against another bucket's full total.
+ */
+export function buildUsageChartSeries(
+  buckets: Record<string, UsageBreakdownRow>,
+  fallback: Exclude<ChartUnit, "total"> = "output",
+): {
+  series: ChartSeriesEntry[];
+  unit: ChartUnit;
+} {
+  const entries = Object.entries(buckets || {})
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, row]) => ({ key, row, breakdown: displayedUsageBreakdown(row) }));
+  const unit: ChartUnit = entries.every(entry => entry.breakdown.total !== null) ? "total" : fallback;
+  const series: ChartSeriesEntry[] = entries.map(({ key, row, breakdown }) => {
+    if (unit === "total") return { key, breakdown, chartValue: breakdown.total };
+    const output = isCount(row?.outputTokens) ? row.outputTokens : null;
+    // Mirror displayedUsageBreakdown(): an absent cache bucket means no cache
+    // activity was recorded, while a present-but-unusable one stays unknown
+    // instead of being summed as 0.
+    const read = row?.cacheReadInputTokens === undefined || row?.cacheReadInputTokens === null
+      ? 0
+      : isCount(row.cacheReadInputTokens) ? row.cacheReadInputTokens : null;
+    const chartValue = output === null || read === null
+      ? null
+      : unit === "cache-read-plus-output" ? read + output : output;
+    return { key, breakdown, chartValue };
+  });
+  return { series, unit };
+}
+
 interface SummaryCoverage {
   successCount: number;
   coveredRequests?: number;
@@ -32,7 +210,6 @@ interface SummaryCoverage {
   byDay: Record<string, UsageTokenCounts>;
 }
 
-const isCount = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
 // Only the gateway can distinguish inclusive and net input within a mixed bucket.
 export function displayedUsageTotal(row: UsageTokenCounts) {
