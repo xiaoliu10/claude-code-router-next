@@ -1,0 +1,32 @@
+name: desktop feed carry
+
+# Policy (docs/design/desktop-self-update.md step 4): a release that ships no
+# new desktop bundle must still carry the previous signed desktop-update.json
+# verbatim, or releases/latest/download/desktop-update.json starts 404ing and
+# every installed desktop loses its update feed. Desktop releases stage their
+# own feed via windows-installer.yml; ensure() skips those. Running on publish
+# means a manual `gh release create` flow cannot forget the carry step
+# (CCR 2.3.2461 shipped exactly this way and broke the feed).
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  ensure-feed:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+          persist-credentials: false
+      - name: Carry the signed desktop-update.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          node scripts/desktop-update-manifest.mjs ensure
+          --tag ${{ github.event.release.tag_name }}

@@ -11,6 +11,7 @@
 //
 // Subcommands:
 //   carry  --tag <release-tag> [--upload] [--out <dir>]
+//   ensure --tag <release-tag> [--dry-run] [--out <dir>]
 //   verify-feed
 //
 // CLI entry guard note: isMain compares the real path of argv[1] against
@@ -204,6 +205,50 @@ export async function verifyFeed() {
   return report;
 }
 
+// Decide what a published release needs for the fixed feed to stay healthy.
+// Pure so CI tests can pin the table without network access.
+export function ensureDecision(target) {
+  if (!target) return { action: 'error', reason: 'target-missing' };
+  if (target.draft || target.prerelease) {
+    // Drafts and prereleases never serve releases/latest, so they cannot
+    // break the feed and the carry tool refuses them as targets anyway.
+    return { action: 'skip', reason: 'target-not-latest-eligible' };
+  }
+  const assets = target.assets || [];
+  if (assets.includes('desktop-update.json')) {
+    // The release ships its own signed feed (windows-installer.yml staged it).
+    return { action: 'skip', reason: 'feed-already-present' };
+  }
+  if (assets.some((name) => INSTALLER_RE.test(name))) {
+    // A desktop bundle without its feed yet: the desktop workflow owns this
+    // release's manifest; carrying the old one would fight it.
+    return { action: 'skip', reason: 'desktop-release-stages-own-feed' };
+  }
+  return { action: 'carry', reason: 'npm-only-release-needs-carried-feed' };
+}
+
+// Post-release safety net for the exact incident this file exists for: an
+// npm-only release becomes releases/latest without a desktop-update.json and
+// every installed desktop loses its update feed. Skips are no-ops by design;
+// only the npm-only path acts, and it always ends with a healthy-feed proof.
+export async function ensure({ targetTag, upload = true, outDir }) {
+  if (!parseProjectTag(targetTag)) {
+    throw new Error('target tag ' + JSON.stringify(targetTag) + ' is not a stable project tag');
+  }
+  const target = listReleases().find((rel) => rel.tagName === targetTag);
+  const decision = ensureDecision(target);
+  const report = { targetTag, decision };
+  if (decision.action === 'error') {
+    throw new Error('target release ' + targetTag + ' not found; create the GitHub release first, then rerun ensure');
+  }
+  if (decision.action === 'skip' || !upload) return report;
+  await carry({ targetTag, upload: true, outDir });
+  report.carried = true;
+  const feed = await verifyFeed();
+  report.feed = { httpStatus: feed.httpStatus, version: feed.version, installerHttpStatus: feed.installerHttpStatus };
+  return report;
+}
+
 // ---- CLI ----
 export function isMainEntry(importMetaUrl) {
   if (!process.argv[1]) return false;
@@ -239,7 +284,15 @@ if (isMainEntry(import.meta.url)) {
         console.log(JSON.stringify(report, null, 2));
         return;
       }
-      throw new Error('usage: node scripts/desktop-update-manifest.mjs carry|verify-feed ...');
+      if (cmd === 'ensure') {
+        const tag = get('--tag');
+        if (!tag) throw new Error('ensure requires --tag <release-tag>');
+        const outDir = get('--out') || join(process.cwd(), '.desktop-carry');
+        const report = await ensure({ targetTag: tag, upload: !args.includes('--dry-run'), outDir });
+        console.log(JSON.stringify(report, null, 2));
+        return;
+      }
+      throw new Error('usage: node scripts/desktop-update-manifest.mjs carry|ensure|verify-feed ...');
     } catch (error) {
       console.error('desktop-update-manifest: ' + error.message);
       process.exit(1);
