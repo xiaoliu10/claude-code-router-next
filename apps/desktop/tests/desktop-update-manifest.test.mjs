@@ -12,6 +12,11 @@ test('ensure skips a release that already carries the feed', () => {
   assert.deepEqual(ensureDecision(release({ assets: ['desktop-update.json'] })), { action: 'skip', reason: 'feed-already-present' });
 });
 
+test('the manifest check wins over installers: a desktop release with its own feed is skipped', () => {
+  const assets = ['desktop-update.json', 'CCR-Desktop_0.1.22_x64-setup.exe', 'CCR-Desktop_0.1.22_x64-setup.exe.sig'];
+  assert.deepEqual(ensureDecision(release({ assets })), { action: 'skip', reason: 'feed-already-present' });
+});
+
 test('ensure skips desktop releases whose workflow stages their own feed', () => {
   const assets = ['CCR-Desktop_0.1.22_x64-setup.exe', 'CCR-Desktop_0.1.22_x64-setup.exe.sig'];
   assert.deepEqual(ensureDecision(release({ assets })), { action: 'skip', reason: 'desktop-release-stages-own-feed' });

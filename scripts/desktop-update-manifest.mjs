@@ -24,7 +24,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { parseProjectTag, compareProjectTags } from './release-scope.mjs';
+import { parseProjectTag, compareProjectTags } from './release-tag.mjs';
 
 const REPO = 'xiaoliu10/claude-code-router-next';
 const INSTALLER_RE = /^CCR-Desktop_.+_x64-setup\.exe$/;
@@ -205,6 +205,17 @@ export async function verifyFeed() {
   return report;
 }
 
+// True while a signed desktop installer build for this exact tag is still
+// running: its release will gain a real feed shortly, so ensure must not race
+// it with a stale carry.
+function desktopBuildInFlight(tag) {
+  const output = gh(['api',
+    'repos/' + REPO + '/actions/runs?event=workflow_dispatch&per_page=100',
+    '--jq', '.workflow_runs | map(select(.path == ".github/workflows/windows-installer.yml" and .head_branch == "' + tag + '" and (.status == "in_progress" or .status == "queued" or .status == "waiting"))) | length',
+  ]);
+  return Number.parseInt(output.trim(), 10) > 0;
+}
+
 // Decide what a published release needs for the fixed feed to stay healthy.
 // Pure so CI tests can pin the table without network access.
 export function ensureDecision(target) {
@@ -242,9 +253,31 @@ export async function ensure({ targetTag, upload = true, outDir }) {
     throw new Error('target release ' + targetTag + ' not found; create the GitHub release first, then rerun ensure');
   }
   if (decision.action === 'skip' || !upload) return report;
+  // A signed desktop build for this tag that is still running means the
+  // release will gain its own real feed shortly; carrying now would race it
+  // and pin clients to the old desktop version. Fail closed (an API hiccup
+  // aborts the run and the workflow can be re-run) rather than risk a stale
+  // carry that the signer cannot overwrite.
+  const inFlight = desktopBuildInFlight(targetTag);
+  report.checks = [{ name: 'desktop-build-in-flight', ok: !inFlight, detail: inFlight ? 'windows-installer run in progress for this tag' : 'none' }];
+  if (inFlight) {
+    report.decision = { action: 'skip', reason: 'desktop-build-in-flight' };
+    return report;
+  }
   await carry({ targetTag, upload: true, outDir });
   report.carried = true;
-  const feed = await verifyFeed();
+  // Freshly uploaded assets can briefly 404 through the CDN, so a successful
+  // carry retries the feed proof instead of turning green into red.
+  let feed;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      feed = await verifyFeed();
+      break;
+    } catch (error) {
+      if (attempt >= 3) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 5000));
+    }
+  }
   report.feed = { httpStatus: feed.httpStatus, version: feed.version, installerHttpStatus: feed.installerHttpStatus };
   return report;
 }

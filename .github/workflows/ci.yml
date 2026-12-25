@@ -37,6 +37,9 @@ jobs:
       - name: Desktop release-scope tooling tests
         run: node --test apps/desktop/tests/release-scope.test.mjs
 
+      - name: Desktop update-manifest tooling tests
+        run: node --test apps/desktop/tests/desktop-update-manifest.test.mjs
+
       - name: Verify WorkBuddy provider plugin (including npm artifact and real loader)
         env:
           CI: "true"

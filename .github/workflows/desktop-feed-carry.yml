@@ -7,26 +7,57 @@ name: desktop feed carry
 # own feed via windows-installer.yml; ensure() skips those. Running on publish
 # means a manual `gh release create` flow cannot forget the carry step
 # (CCR 2.3.2461 shipped exactly this way and broke the feed).
+#
+# The release-published job checks out the DEFAULT branch: the tooling reads
+# only release metadata via gh and must not depend on the scripts a given tag
+# happened to ship with. The script itself is dependency-free by design (see
+# scripts/release-tag.mjs), so no install step is needed.
 
 on:
   release:
     types: [published]
+  schedule:
+    # Independent monitor: a green release pipeline can still leave a broken
+    # feed behind (e.g. a failed desktop attach); catch it daily.
+    - cron: "17 3 * * *"
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
   ensure-feed:
+    if: github.event_name == 'release'
     runs-on: ubuntu-latest
     steps:
-      - name: Check out the release tag
+      - name: Check out the default branch
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.release.tag_name }}
+          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - name: Carry the signed desktop-update.json
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: >-
           node scripts/desktop-update-manifest.mjs ensure
-          --tag ${{ github.event.release.tag_name }}
+          --tag "$RELEASE_TAG"
+
+  verify-feed:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the default branch
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Verify the fixed update feed is healthy
+        run: node scripts/desktop-update-manifest.mjs verify-feed
