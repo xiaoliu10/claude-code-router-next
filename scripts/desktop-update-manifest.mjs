@@ -209,9 +209,13 @@ export async function verifyFeed() {
 // running: its release will gain a real feed shortly, so ensure must not race
 // it with a stale carry.
 function desktopBuildInFlight(tag) {
+  // Workflow-scoped endpoint with server-side filters: only this tag's
+  // dispatch runs are returned, so one unpaginated page is exact (a single
+  // tag cannot have 100 concurrent installer runs).
   const output = gh(['api',
-    'repos/' + REPO + '/actions/runs?event=workflow_dispatch&per_page=100',
-    '--jq', '.workflow_runs | map(select(.path == ".github/workflows/windows-installer.yml" and .head_branch == "' + tag + '" and (.status == "in_progress" or .status == "queued" or .status == "waiting"))) | length',
+    'repos/' + REPO + '/actions/workflows/windows-installer.yml/runs'
+    + '?event=workflow_dispatch&branch=' + tag + '&per_page=100',
+    '--jq', '[.workflow_runs[] | select(.status == "in_progress" or .status == "queued" or .status == "waiting")] | length',
   ]);
   return Number.parseInt(output.trim(), 10) > 0;
 }

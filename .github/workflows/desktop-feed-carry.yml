@@ -50,6 +50,7 @@ jobs:
   verify-feed:
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
+    permissions: {}
     steps:
       - name: Check out the default branch
         uses: actions/checkout@v4
