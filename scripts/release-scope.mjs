@@ -23,29 +23,10 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
 
-const STABLE_SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
-
-export function isStableSemver(version) {
-  return typeof version === 'string' && STABLE_SEMVER.test(version);
-}
-
-// Numeric per-segment comparison for project tags like v2.3.2458 (suffix rules
-// mirror the release gate in scripts/release.sh: plain numeric segments only).
-export function parseProjectTag(tag) {
-  const m = typeof tag === 'string' && tag.match(/^v(\d+)\.(\d+)\.(\d+)$/);
-  if (!m) return null;
-  return [Number(m[1]), Number(m[2]), Number(m[3])];
-}
-
-export function compareProjectTags(a, b) {
-  const pa = parseProjectTag(a);
-  const pb = parseProjectTag(b);
-  if (!pa || !pb) return NaN;
-  for (let i = 0; i < 3; i++) {
-    if (pa[i] !== pb[i]) return pa[i] < pb[i] ? -1 : 1;
-  }
-  return 0;
-}
+// Shared tag helpers live in a dependency-free module (see scripts/release-tag.mjs)
+// and are re-exported here for the existing consumers of this module.
+import { isStableSemver, parseProjectTag, compareProjectTags } from './release-tag.mjs';
+export { isStableSemver, parseProjectTag, compareProjectTags };
 
 // Classify one repo-relative path. Unknown paths land in "other" which is
 // release-relevant but never satisfies the desktop rule.

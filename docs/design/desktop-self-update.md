@@ -19,6 +19,8 @@ Tauri 更新签名覆盖安装包及其 Desktop 版本。Windows Authenticode �
 
    该步骤由工具自动执行：`node scripts/desktop-update-manifest.mjs carry --tag <release-tag> --upload` 会选取最近一个带完整签名 Desktop 资产集的 Release，下载并校验其清单（结构、平台键、签名非空、安装包 URL 指向真实存在的项目标签资产），再原样上传到目标 Release；目标已有相同字节时跳过，已有不同字节时拒绝覆盖。`verify-feed` 子命令对固定地址 `releases/latest/download/desktop-update.json` 做发布后校验（HTTP 200、清单合法、安装包 URL 可解析）。发布脚本（`scripts/release.sh`）会在发布前运行 Desktop 范围闸门：`packages/core/src` 或 `packages/shared/src` 存在行为变化而 Desktop 版本未提升时拒绝发布（注释/空白行差异不算行为变化），确需放行时使用 `DESKTOP_SCOPE_ACK="<理由>"`。
 
+   该步骤由 CI 兜底自动执行：`desktop-feed-carry` workflow 在任意 Release `published` 时运行 `node scripts/desktop-update-manifest.mjs ensure --tag <release-tag>`。`ensure` 只在「npm-only Release 缺清单」这一种情况下执行 carry 并以 `verify-feed` 收尾；目标已有清单（Desktop 发布自带）、带桌面安装包（其 workflow 负责 staging）、draft/prerelease（不服务 latest）均跳过；该 tag 的签名 Desktop 构建仍在进行时同样跳过（desktop-build-in-flight，避免旧清单与真实清单竞速）。仓库尚无任何已签名 Desktop 历史时 carry 会报错拒绝，这正是上文允许省略清单的场景。每日定时任务独立运行 `verify-feed` 监控固定地址健康。人工执行同一命令可达到相同效果。
+
 ## IPC 和网关交接
 
 仅加载本地 `quota.html` 的 `main` 窗口可以调用下列命令。`desktop_update_status()` 返回 `{currentVersion, supported}`。`desktop_update_check()` 读取清单，返回 `{version, notes}`，两个字段为 `null` 表示该清单中没有更高版本。读取失败、清单损坏或服务器拒绝访问会返回错误。用户点击「立即更新」后，`desktop_update_install({version})` 消费本次检查保存的原生更新对象。`desktop-update-progress` 只发给主窗口，包含累计 `downloaded`、可空的 `total` 和 `downloading` 或 `installing` 阶段。

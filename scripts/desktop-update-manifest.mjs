@@ -11,6 +11,7 @@
 //
 // Subcommands:
 //   carry  --tag <release-tag> [--upload] [--out <dir>]
+//   ensure --tag <release-tag> [--dry-run] [--out <dir>]
 //   verify-feed
 //
 // CLI entry guard note: isMain compares the real path of argv[1] against
@@ -23,7 +24,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { parseProjectTag, compareProjectTags } from './release-scope.mjs';
+import { parseProjectTag, compareProjectTags } from './release-tag.mjs';
 
 const REPO = 'xiaoliu10/claude-code-router-next';
 const INSTALLER_RE = /^CCR-Desktop_.+_x64-setup\.exe$/;
@@ -204,6 +205,87 @@ export async function verifyFeed() {
   return report;
 }
 
+// True while a signed desktop installer build for this exact tag is still
+// running: its release will gain a real feed shortly, so ensure must not race
+// it with a stale carry.
+function desktopBuildInFlight(tag) {
+  // Workflow-scoped endpoint with server-side filters: only this tag's
+  // dispatch runs are returned, so one unpaginated page is exact (a single
+  // tag cannot have 100 concurrent installer runs).
+  const output = gh(['api',
+    'repos/' + REPO + '/actions/workflows/windows-installer.yml/runs'
+    + '?event=workflow_dispatch&branch=' + tag + '&per_page=100',
+    '--jq', '[.workflow_runs[] | select(.status == "in_progress" or .status == "queued" or .status == "waiting")] | length',
+  ]);
+  return Number.parseInt(output.trim(), 10) > 0;
+}
+
+// Decide what a published release needs for the fixed feed to stay healthy.
+// Pure so CI tests can pin the table without network access.
+export function ensureDecision(target) {
+  if (!target) return { action: 'error', reason: 'target-missing' };
+  if (target.draft || target.prerelease) {
+    // Drafts and prereleases never serve releases/latest, so they cannot
+    // break the feed and the carry tool refuses them as targets anyway.
+    return { action: 'skip', reason: 'target-not-latest-eligible' };
+  }
+  const assets = target.assets || [];
+  if (assets.includes('desktop-update.json')) {
+    // The release ships its own signed feed (windows-installer.yml staged it).
+    return { action: 'skip', reason: 'feed-already-present' };
+  }
+  if (assets.some((name) => INSTALLER_RE.test(name))) {
+    // A desktop bundle without its feed yet: the desktop workflow owns this
+    // release's manifest; carrying the old one would fight it.
+    return { action: 'skip', reason: 'desktop-release-stages-own-feed' };
+  }
+  return { action: 'carry', reason: 'npm-only-release-needs-carried-feed' };
+}
+
+// Post-release safety net for the exact incident this file exists for: an
+// npm-only release becomes releases/latest without a desktop-update.json and
+// every installed desktop loses its update feed. Skips are no-ops by design;
+// only the npm-only path acts, and it always ends with a healthy-feed proof.
+export async function ensure({ targetTag, upload = true, outDir }) {
+  if (!parseProjectTag(targetTag)) {
+    throw new Error('target tag ' + JSON.stringify(targetTag) + ' is not a stable project tag');
+  }
+  const target = listReleases().find((rel) => rel.tagName === targetTag);
+  const decision = ensureDecision(target);
+  const report = { targetTag, decision };
+  if (decision.action === 'error') {
+    throw new Error('target release ' + targetTag + ' not found; create the GitHub release first, then rerun ensure');
+  }
+  if (decision.action === 'skip' || !upload) return report;
+  // A signed desktop build for this tag that is still running means the
+  // release will gain its own real feed shortly; carrying now would race it
+  // and pin clients to the old desktop version. Fail closed (an API hiccup
+  // aborts the run and the workflow can be re-run) rather than risk a stale
+  // carry that the signer cannot overwrite.
+  const inFlight = desktopBuildInFlight(targetTag);
+  report.checks = [{ name: 'desktop-build-in-flight', ok: !inFlight, detail: inFlight ? 'windows-installer run in progress for this tag' : 'none' }];
+  if (inFlight) {
+    report.decision = { action: 'skip', reason: 'desktop-build-in-flight' };
+    return report;
+  }
+  await carry({ targetTag, upload: true, outDir });
+  report.carried = true;
+  // Freshly uploaded assets can briefly 404 through the CDN, so a successful
+  // carry retries the feed proof instead of turning green into red.
+  let feed;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      feed = await verifyFeed();
+      break;
+    } catch (error) {
+      if (attempt >= 3) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 5000));
+    }
+  }
+  report.feed = { httpStatus: feed.httpStatus, version: feed.version, installerHttpStatus: feed.installerHttpStatus };
+  return report;
+}
+
 // ---- CLI ----
 export function isMainEntry(importMetaUrl) {
   if (!process.argv[1]) return false;
@@ -239,7 +321,15 @@ if (isMainEntry(import.meta.url)) {
         console.log(JSON.stringify(report, null, 2));
         return;
       }
-      throw new Error('usage: node scripts/desktop-update-manifest.mjs carry|verify-feed ...');
+      if (cmd === 'ensure') {
+        const tag = get('--tag');
+        if (!tag) throw new Error('ensure requires --tag <release-tag>');
+        const outDir = get('--out') || join(process.cwd(), '.desktop-carry');
+        const report = await ensure({ targetTag: tag, upload: !args.includes('--dry-run'), outDir });
+        console.log(JSON.stringify(report, null, 2));
+        return;
+      }
+      throw new Error('usage: node scripts/desktop-update-manifest.mjs carry|ensure|verify-feed ...');
     } catch (error) {
       console.error('desktop-update-manifest: ' + error.message);
       process.exit(1);
