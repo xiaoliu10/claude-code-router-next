@@ -83,6 +83,7 @@ export const codexLocales: Record<string, Record<string, unknown>> = {
       tier_priority: "Fast",
       tier_hint: "Fast mode may use your plan's allowance faster.",
       tier_saved: "Service tier updated.",
+      tier_upgrade: "Update the CCR gateway and the Codex plugin to use the service tier.",
       window: {
         minutes: "{{count}} min",
         hours: "{{count}} h",
@@ -198,6 +199,7 @@ export const codexLocales: Record<string, Record<string, unknown>> = {
       tier_priority: "快速（Fast）",
       tier_hint: "快速模式可能消耗更多额度。",
       tier_saved: "服务层级已更新。",
+      tier_upgrade: "请更新 CCR 网关和 Codex 插件以使用服务层级。",
       window: {
         minutes: "{{count}} 分钟",
         hours: "{{count}} 小时",

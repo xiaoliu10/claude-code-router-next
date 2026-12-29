@@ -4,11 +4,11 @@
 
 ### English
 
-- The web console's Codex subscription card now offers the service tier selector that so far only existed in the desktop quota panel: Follow request / Standard / Fast is read once per visit, saved with an explicit PUT that echoes the applied tier, keeps the previous value with a stable error when the save fails, and hides quietly on a failed read — retried on the next visit, without the desktop panel's in-place retry button. This closes the web/desktop parity gap left by the desktop-only selector shipped in 2.3.2438.
+- The web console's Codex subscription card now offers the service tier selector that so far only existed in the desktop quota panel: Follow request / Standard / Fast is read once per visit, saved with an explicit PUT that echoes the applied tier; when a save's reply is lost (timeout/transport) the stored tier is verified once and reported truthfully — the applied tier with its toast, otherwise the previous value with the stable failure note; a first-ever browser login and a successful model sync read the tier for the fresh session; and an old gateway whose /service-tier answers 404 now gets an update hint instead of a silently hidden feature, while other failed reads still hide quietly and retry on the next visit (the desktop panel's in-place retry button stays desktop-only). The plugin-API error boundary of the web console now carries the HTTP status. This closes the web/desktop parity gap left by the desktop-only selector shipped in 2.3.2438.
 
 ### 中文
 
-- 网页控制台的 Codex 订阅卡片现在提供此前只有桌面额度面板才有的服务层级选择器：每次访问读取一次「跟随请求 / 标准 / 快速（Fast）」，保存用显式 PUT 并以响应回显的档位为准，保存失败时保留原值并给出稳定错误文案，读取失败或网关/插件版本过旧（无该路由）时安静隐藏、下次访问自动重试（桌面面板的就地「重新读取」按钮网页卡片不提供）。由此补齐 2.3.2438 只做桌面一侧留下的网页/桌面功能差距。
+- 网页控制台的 Codex 订阅卡片现在提供此前只有桌面额度面板才有的服务层级选择器：每次访问读取一次「跟随请求 / 标准 / 快速（Fast）」，保存用显式 PUT 并以响应回显的档位为准；保存的响应丢失（超时/传输中断）时重读一次存储值并如实呈现——已应用则显示成功提示，未应用则保留原值并给出失败文案；首次浏览器登录与「同步模型」成功后为当前会话补读档位；读取失败或网关/插件版本过旧（/service-tier 返回 404）时显示更新提示而非直接隐藏，其余读取失败仍安静隐藏、下次访问自动重试（桌面面板的就地「重新读取」按钮网页卡片不提供）。插件 API 错误边界（网页控制台共享）现在附带 HTTP 状态码。由此补齐 2.3.2438 只做桌面一侧留下的网页/桌面功能差距。
 
 ## [2.3.2462] - 2026-12-28
 

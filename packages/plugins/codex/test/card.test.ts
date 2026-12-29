@@ -4,7 +4,7 @@ import { codexLocales } from "../src/locales";
 import {
   CODEX_PROVIDER_NAME, CODEX_SERVICE_TIERS, codexStateKey, codexWindowUnit,
   formatCodexClock, isCodexServiceTierSetting, isValidCodexCallbackUrl,
-  maskCodexAccountId, mergeCodexProvider, parseCodexLoginStart,
+  maskCodexAccountId, parseCodexLoginStart,
   parseCodexServiceTier, parseCodexStatus, parseCodexUsage, sanitizeCodexErrorCode,
 } from "../src/card-types";
 
@@ -797,6 +797,8 @@ describe("self-contained Codex plugin card", () => {
     const select = () => h.host.all().find(n => n.tag === "select") as any;
     select().value = "priority";
     select().onchange?.(); await tick();
+    // The uncertain save is settled by one verification read (mount + verify GETs).
+    expect(h.callApi.mock.calls.filter(([path, init]) => path === "/service-tier" && init?.method !== "PUT")).toHaveLength(2);
     expect(h.host.text()).toContain(en.errors.tier_failed);
     expect(select().value).toBe("follow"); // store still holds the old tier
     expect(select().disabled).toBe(false); // released
@@ -814,6 +816,126 @@ describe("self-contained Codex plugin card", () => {
     const nc = harness({ "/status": () => NOT_CONNECTED });
     await tick();
     expect(nc.callApi.mock.calls.some(([path]) => path === "/service-tier")).toBe(false);
+  });
+
+  it("a lost save reply verifies against the store: applied tier wins with its toast, unapplied keeps the failure note", async () => {
+    const lost = () => Promise.reject(Object.assign(new Error("Plugin codex request failed"), { reason: "request_failed", timedOut: true }));
+    // Transport loss mid-PUT while the store DID apply the requested tier.
+    {
+      let stored = "follow";
+      const h = harness({
+        "/service-tier": (init?: any) => {
+          if (init?.method === "PUT") { stored = JSON.parse(init.body).tier; return lost(); }
+          return { tier: stored };
+        },
+      });
+      await tick();
+      const select = () => h.host.all().find(n => n.tag === "select") as any;
+      select().value = "priority";
+      select().onchange?.(); await tick();
+      expect(h.host.text()).toContain(en.tier_saved);
+      expect(h.host.text()).not.toContain(en.errors.tier_failed);
+      expect(select().value).toBe("priority");
+      unmount(h.host as any); cleanups.pop();
+    }
+    // Same transport loss, but the store kept the previous tier: the truthful
+    // value with the stable failure note — never a success toast.
+    {
+      const h = harness({
+        "/service-tier": (init?: any) => init?.method === "PUT" ? lost() : { tier: "follow" }, // store never applied it
+      });
+      await tick();
+      const select = () => h.host.all().find(n => n.tag === "select") as any;
+      select().value = "priority";
+      select().onchange?.(); await tick();
+      expect(h.host.text()).toContain(en.errors.tier_failed);
+      expect(h.host.text()).not.toContain(en.tier_saved);
+      expect(select().value).toBe("follow");
+      expect(select().disabled).toBe(false);
+    }
+  });
+
+  it("a 404 gateway surfaces the upgrade hint instead of hiding the feature, localized in en and zh", async () => {
+    const notFound = () => Promise.reject(Object.assign(new Error("Plugin codex request failed"), { reason: "request_failed", status: 404 }));
+    const h = harness({ "/service-tier": notFound });
+    await tick();
+    expect(h.host.text()).toContain(en.tier_upgrade);
+    expect(h.host.all().some(n => n.tag === "select")).toBe(false);
+    const zh = codexLocales.zh.codex as any;
+    const hz = harness({ "/service-tier": notFound }, false, "zh");
+    await tick();
+    expect(hz.host.text()).toContain(zh.tier_upgrade);
+  });
+
+  it("a successful browser login reads the tier for the fresh session — not_connected never reads, first login does", async () => {
+    let authorized = false;
+    let polls = 0;
+    const h = harness({
+      "/status": () => authorized ? CONNECTED : NOT_CONNECTED,
+      "/service-tier": () => ({ tier: "follow" }),
+      "/login/start": () => LOGIN_START,
+      "/login/poll": () => {
+        polls += 1;
+        if (polls >= 2) { authorized = true; return { status: "connected", models: ["m1"], modelCount: 1 }; }
+        return { status: "pending" };
+      },
+    });
+    await tick();
+    expect(h.callApi.mock.calls.some(([path]) => path === "/service-tier")).toBe(false);
+    h.host.click(en.browser_login);
+    await tick();
+    await pause(1_400); await tick();
+    expect(h.callApi.mock.calls.filter(([path]) => path === "/service-tier")).toHaveLength(1);
+    const select = h.host.all().find(n => n.tag === "select") as any;
+    expect(select?.value).toBe("follow");
+  });
+
+  it("a successful sync retries a previously failed tier read", async () => {
+    let tierReads = 0;
+    const h = harness({
+      "/service-tier": () => {
+        tierReads += 1;
+        if (tierReads === 1) throw Object.assign(new Error("Plugin codex request failed"), { reason: "request_failed" });
+        return { tier: "standard" };
+      },
+    });
+    await tick();
+    expect(h.host.all().some(n => n.tag === "select")).toBe(false); // failed mount read → hidden
+    h.host.click(en.sync); await tick();
+    expect(tierReads).toBe(2);
+    const select = h.host.all().find(n => n.tag === "select") as any;
+    expect(select?.value).toBe("standard");
+  });
+
+  it("a garbage verification reply still signals the failure and keeps the pre-save value; a 500 read hides quietly", async () => {
+    // Verify read answers 2xx with a shape the parser rejects: no silence.
+    {
+      let tierGets = 0;
+      const h = harness({
+        "/service-tier": (init?: any) => {
+          if (init?.method === "PUT") return lost();
+          tierGets += 1;
+          return tierGets === 1 ? { tier: "follow" } : { success: true }; // mount OK, verify garbage
+        },
+      });
+      await tick();
+      const select = () => h.host.all().find(n => n.tag === "select") as any;
+      select().value = "priority";
+      select().onchange?.(); await tick();
+      expect(h.host.text()).toContain(en.errors.tier_failed);
+      expect(select().value).toBe("follow");
+      expect(h.callApi.mock.calls.filter(([path, init]) => path === "/service-tier" && init?.method !== "PUT")).toHaveLength(2);
+      unmount(h.host as any); cleanups.pop();
+    }
+    // A status-bearing non-404 (500) is a transient failure: quiet hide, no upgrade hint.
+    {
+      const h = harness({
+        "/service-tier": () => Promise.reject(Object.assign(new Error("Plugin codex request failed"), { reason: "request_failed", status: 500 })),
+      });
+      await tick();
+      expect(h.host.all().some(n => n.tag === "select")).toBe(false);
+      expect(h.host.text()).not.toContain(en.tier_upgrade);
+    }
   });
 
   it("service tier renders localized in zh", async () => {

@@ -136,7 +136,9 @@ class ApiClient {
           const candidate = sanitizePluginErrorCode(data.reason ?? data.error);
           if (candidate) code = candidate;
         } catch { /* use the safe default */ }
-        throw Object.assign(new Error(`Plugin ${pluginName} request failed`), { reason: code, plugin: pluginName });
+        // status rides along so cards can tell a route-absent 404 (older
+        // gateway/plugin) from a transport failure — the message never does.
+        throw Object.assign(new Error(`Plugin ${pluginName} request failed`), { reason: code, plugin: pluginName, status: response.status });
       }
 
       if (!response.ok) {

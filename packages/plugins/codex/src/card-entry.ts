@@ -284,7 +284,9 @@ export function mount(el: HTMLElement, props: PluginCardMountProps): void {
   // quietly; the next mount retries. Saving never reconciles the config
   // draft — the plugin keeps the tier in its own store file.
   let tier: CodexServiceTierSetting | null = null;
-  let tierPhase: "idle" | "ready" | "unavailable" = "idle";
+  // "unsupported" = the gateway answered 404 (older gateway/plugin without the
+  // route): the upgrade hint renders instead of hiding the feature silently.
+  let tierPhase: "idle" | "ready" | "unsupported" | "unavailable" = "idle";
   let login: CodexLoginStartView | null = null;
   let cancelling = false;
   let pasteField: HTMLInputElement | null = null;
@@ -499,8 +501,13 @@ export function mount(el: HTMLElement, props: PluginCardMountProps): void {
         if (parsed) { tier = parsed; tierPhase = "ready"; }
         else tierPhase = "unavailable";
       }
-    } catch {
-      if (alive && generation === id) tierPhase = "unavailable";
+    } catch (error) {
+      if (alive && generation === id) {
+        // The host bridge attaches the HTTP status: 404 means the gateway or
+        // the plugin predates the route — show the upgrade hint rather than
+        // dropping the feature without a trace.
+        tierPhase = (error as { status?: unknown } | null)?.status === 404 ? "unsupported" : "unavailable";
+      }
     }
     if (alive && generation === id) render();
   };
@@ -521,8 +528,12 @@ export function mount(el: HTMLElement, props: PluginCardMountProps): void {
       if (confirmed !== requested) errorKey = "tier_failed";
       else toast = t("tier_saved");
     } catch {
-      // The store write did not persist; keep showing the previous value.
-      if (alive && generation === id) errorKey = "tier_failed";
+      // The reply was lost (timeout/transport) or the store refused the write
+      // — the card cannot tell which. One verification read decides: the
+      // requested tier with its toast when the server DID apply it, the
+      // truthful (previous) value with the stable failure note otherwise.
+      // Desktop re-reads after an uncertain save for the same reason.
+      if (alive && generation === id) void verifyTier(id, requested);
     } finally {
       props.onBusy?.(false);
       if (alive && generation === id) {
@@ -531,6 +542,26 @@ export function mount(el: HTMLElement, props: PluginCardMountProps): void {
         render();
       }
     }
+  };
+
+  const verifyTier = async (id: number, requested: CodexServiceTierSetting) => {
+    try {
+      const reply = await props.callApi<unknown>("/service-tier", { timeoutMs: 10_000 });
+      const parsed = parseCodexServiceTier(reply);
+      if (!alive || generation !== id) return;
+      if (!parsed) {
+        // A garbage verify reply (2xx, wrong shape) must still signal: the
+        // pre-save value stays and the stable failure note renders.
+        errorKey = "tier_failed";
+      } else {
+        tier = parsed;
+        if (parsed === requested) toast = t("tier_saved");
+        else errorKey = "tier_failed";
+      }
+    } catch {
+      if (alive && generation === id) errorKey = "tier_failed";
+    }
+    if (alive && generation === id) render();
   };
 
   const oldestResetCredit = (): CodexResetCreditView | null => {
@@ -646,6 +677,10 @@ export function mount(el: HTMLElement, props: PluginCardMountProps): void {
         toast = fresh?.email ? t("login_success", { email: fresh.email }) : t("login_success_unknown");
         // Read the NEW account's quota in the background (cache was reset above).
         void readUsage(id, true);
+        // The tier selector belongs to the fresh session too: a first-ever
+        // login never had a mount read (not_connected skips it) and a
+        // previously failed read retries here. No-op when already ready.
+        void readTier(id);
       } else if (kind === "sync") {
         const result = parseCodexMutation(await post<unknown>("/sync", {}, undefined, 60_000));
         if (!result.success) {
@@ -657,6 +692,8 @@ export function mount(el: HTMLElement, props: PluginCardMountProps): void {
         reconcileFailed = failed;
         toast = t("synced", { count: result.modelCount ?? result.models?.length ?? 0 });
         if (fresh) usagePhase = "idle"; // plan may have changed; next visit re-reads
+        // A failed mount tier read retries after a successful management call.
+        void readTier(id);
       } else if (kind === "hide") {
         const model = argument ?? "";
         if (!model) return;
@@ -909,6 +946,10 @@ export function mount(el: HTMLElement, props: PluginCardMountProps): void {
           row.append(hint);
         }
         body.append(row);
+      } else if (tierPhase === "unsupported") {
+        // Route absent (404 from an older gateway/plugin): say so instead of
+        // hiding the feature without a trace.
+        body.append(styled("p", "text-[11px] text-muted-foreground", t("tier_upgrade")));
       }
     }
 
