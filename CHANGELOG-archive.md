@@ -8,6 +8,7 @@ This document archives the older release summaries that fall outside the "latest
 
 | 版本 | 发布内容 |
 | --- | --- |
+| **v2.3.2453** | CCR 2.3.2453 与 CCR Desktop 0.1.16：修复 /v1/messages 与 /v1/responses 上显式 provider,model 请求被配置靠前的同名模型供应商劫持的问题——只有被点名供应商可规范化拼写，裸名与映射/项目/家族路由语义不变；桌面同步重建内嵌 runtime。 |
 | **v2.3.2452** | CCR Desktop 0.1.15 搭配 Qoder 插件 0.3.8，在额度页展示国际站和中国站的订阅、额外及专属模型积分，支持逐包显示余额和有效期。 |
 | **v2.3.2451** | CCR 2.3.2451 与 CCR Desktop 0.1.14：2450 的打包修正——npm 产物在升版前构建导致内嵌版本仍是 2449、更新检查永真；本版在升版后重建全部产物，功能与 2450 完全相同（阿里云 Token Plan 用量修复 + 桌面回退列表拖拽排序）。 |
 | **v2.3.2450** | CCR 2.3.2450 与 CCR Desktop 0.1.13：修复阿里云 Token Plan 用量不显示——去掉写死的工作区 id（其它账号不再被 NotAuthorised 拒绝），按月计量的单人套餐解析进「30 天」窗口，月度重置不再污染 5h/7d 过期判定；桌面路由页与项目自定义路由的回退列表支持拖拽排序（同列表、4px 阈值、可取消，箭头按钮保留，只读/忙碌列表禁用）。 |
@@ -100,6 +101,7 @@ This document archives the older release summaries that fall outside the "latest
 
 | Version | Release Details |
 | --- | --- |
+| **v2.3.2453** | CCR 2.3.2453 and CCR Desktop 0.1.16 fix a routing hijack on /v1/messages and /v1/responses: an explicit provider,model request is no longer re-owned by an earlier provider that merely re-exposes the same model id. Bare names, mapping, strict project mode and family precedence are unchanged; the desktop rebuilds its bundled runtime with the fix. |
 | **v2.3.2452** | CCR Desktop 0.1.15 with Qoder plugin 0.3.8 shows subscription, add-on and dedicated-model credit balances for both Qoder sites, with each package’s expiry. |
 | **v2.3.2451** | CCR 2.3.2451 and CCR Desktop 0.1.14: packaging correction for 2450 — its npm artifacts were built before the version bump, embedding the 2449 constant and making the update check report an update forever. All artifacts are rebuilt after the bump; functionality is identical to 2450 (Aliyun Token Plan quota fix + Desktop drag-to-reorder fallback lists). |
 | **v2.3.2450** | CCR 2.3.2450 and CCR Desktop 0.1.13: the Aliyun Token Plan quota card works again — the hardcoded workspace id is gone (other accounts are no longer rejected with NotAuthorised), monthly-metered solo plans render in the "30 days" window, and the monthly reset no longer pollutes 5h/7d expiry. Desktop fallback lists on the routing tab and custom project routes support drag-to-reorder (same-list, 4px threshold, cancellable; arrow buttons retained; read-only/busy lists disabled). |
