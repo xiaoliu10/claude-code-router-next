@@ -36,6 +36,9 @@ export type Transformer = {
 
   endPoint?: string;
   name?: string;
+  /** Set by request transformers that own the unified reasoning → wire mapping
+   *  (e.g. amd). OpenAI defers to a later flagged adapter in the use chain. */
+  handlesUnifiedReasoning?: boolean;
   auth?: (request: any, provider: LLMProvider, context: TransformerContext) => Promise<any>;
   
   // Logger for transformer

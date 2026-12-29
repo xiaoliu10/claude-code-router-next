@@ -7,6 +7,7 @@ import { parseResponseJson, peekBodyForSSE, readBodyForSSE } from "./response-bo
 export class AmdTransformer implements Transformer {
   static TransformerName = "amd";
   name = "amd";
+  handlesUnifiedReasoning = true;
 
   private resolveEffort(
     effort: string | undefined,

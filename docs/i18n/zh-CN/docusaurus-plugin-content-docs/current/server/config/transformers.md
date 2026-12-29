@@ -175,6 +175,10 @@ interface UnifiedMessage {
 - 支持思考/推理内容块
 - 管理流式响应
 
+### OpenAI
+
+使用 Chat Completions 时，将 `OpenAI` 放在请求转换链末尾。它将统一的 `reasoning` 转换为 `reasoning_effort`，并移除原对象。客户端显式指定的 Chat 档位优先。关闭思考映射为 `none`，仅开启思考而未指定档位或预算时使用 `medium`，CCR 的 `max` 映射为 `xhigh`。各模型支持的档位有所不同。后面的 `amd` 等声明接管思考映射的适配器会接手转换；`maxtoken`、`sampling` 等普通请求转换器拿到的是已规范化的请求体。在 `/v1/chat/completions` 上，仅配置 `["OpenAI"]` 的供应商处于透传模式，原生 Chat 请求体原样转发。
+
 ### amd
 
 专门用于 AMD Radeon Cloud 的 OpenAI 兼容 chat completions 端点：
@@ -203,7 +207,7 @@ interface UnifiedMessage {
 - 将 AMD 响应的 `message.reasoning` / `delta.reasoning` 转为 `thinking.content`，也支持包含字符串 `content` 的对象形式。保留已有的 thinking 和 `reasoning_content`；没有 thinking 时，将字符串 `reasoning_content` 复制为后备思考内容。
 - 支持 JSON 和 SSE、多 choices、跨 chunk 的 UTF-8 / data 行、注释、事件边界、usage-only chunk、错误和取消传播。流式对象 reasoning 保留原始 metadata，仅将文本复制到 `thinking.content`，避免 AMD signature 提前关闭 Anthropic 思考块。
 
-Claude Code 请求 `/v1/messages` 时，provider 响应转换器先按 `use` 逆序执行，随后端点的 `AnthropicTransformer` 将 OpenAI 格式转换为 Anthropic 格式，并读取 `message.thinking.content` 或 `delta.thinking`。`OpenAI` 自身只声明端点，因此需要 `amd` 才能让 AMD 的 reasoning 被识别。即使 provider 链中也包含 `Anthropic`，响应转换也不会重复执行；`amd` 不覆盖已有 thinking，也不修改已是 Anthropic 格式的内容。
+Claude Code 请求 `/v1/messages` 时，provider 响应转换器先按 `use` 逆序执行，随后端点的 `AnthropicTransformer` 将 OpenAI 格式转换为 Anthropic 格式，并读取 `message.thinking.content` 或 `delta.thinking`。`amd` 负责将 AMD 响应中的推理内容转换为这些字段。即使 provider 链中也包含 `Anthropic`，响应转换也不会重复执行；`amd` 不覆盖已有 thinking，也不修改已是 Anthropic 格式的内容。
 
 将 `amd` 放在添加思考参数的请求转换器之后，确保这些被拒绝的字段在发往 AMD 前被删除。上表描述的是本适配器的映射策略，不是所有模型的完整支持列表：AMD 当前文档列明 Qwen3.8-27B 只接受 `low` / `medium` / `xhigh`，拒绝 `high`。因此本适配器将 Qwen 的 `high` 重映射为 `xhigh`，而不是原样下发导致 400。
 
