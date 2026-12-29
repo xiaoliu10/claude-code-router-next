@@ -149,8 +149,23 @@ describe("routing resumes across a quota window reset without a fresh probe", ()
         resetTimeMonthly: new Date(Date.now() - 3600_000).toISOString(),
       });
       expect(health.isAvailable("p4", "m")).toBe(true);
+
+      // Every probe-written exhaustion format lifts, but an upstream error
+      // that merely CONTAINS the phrase (a non-probe breaker) must not.
+      for (const [provider, err] of [
+        ["p5", "Quota exhausted: 5h limit reached (100/100)"],
+        ["p6", "Quota exhausted: 7d balance depleted (100/100)"],
+        ["p7", "Quota exhausted: monthly cap reached (100/100)"],
+      ] as const) {
+        health.forceOpen(provider, "m", err);
+        liftExpiredQuotaBreaker(provider, "m", { planWindows: ["5h"] });
+        expect(health.isAvailable(provider, "m")).toBe(true);
+      }
+      health.forceOpen("p8", "m", "upstream 503: Quota exhausted for this tenant, retry later");
+      liftExpiredQuotaBreaker("p8", "m", { planWindows: ["5h"] });
+      expect(health.isAvailable("p8", "m")).toBe(false);
     } finally {
-      for (const [p, m] of [["p", "m"], ["p2", "m"], ["p3", "m"], ["p4", "m"]]) {
+      for (const [p, m] of [["p", "m"], ["p2", "m"], ["p3", "m"], ["p4", "m"], ["p5", "m"], ["p6", "m"], ["p7", "m"], ["p8", "m"]]) {
         health.recover(p, m);
       }
     }

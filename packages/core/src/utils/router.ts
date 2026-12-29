@@ -524,6 +524,16 @@ export function diagnoseResolutionFailure(
  * touched: an active rate-limit cooldown (rateLimitUntil) and non-quota
  * failures are preserved.
  */
+/**
+ * The active probe is the only writer that records quota-exhaustion breakers,
+ * and it always uses one of these exact prefixes (see getQuotaWindowExhaustion
+ * reason strings + active-probe.ts). Matching the anchored format instead of a
+ * bare substring keeps upstream error texts that merely CONTAIN the phrase
+ * "Quota exhausted" from getting a non-quota breaker lifted.
+ */
+const QUOTA_EXHAUSTION_BREAKER_RE =
+  /^Quota exhausted: (?:5h limit reached|7d balance depleted|monthly cap reached) \(/;
+
 export function liftExpiredQuotaBreaker(
   providerName: string,
   modelName: string,
@@ -535,7 +545,7 @@ export function liftExpiredQuotaBreaker(
   const state = healthStore.getState(providerName, modelName);
   if (
     state && state.status === 'open' && !state.rateLimitUntil &&
-    state.lastError?.includes('Quota exhausted')
+    QUOTA_EXHAUSTION_BREAKER_RE.test(state.lastError || '')
   ) {
     healthStore.recover(providerName, modelName);
   }
