@@ -1,6 +1,7 @@
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { captureRateLimitHeaders } from "../services/rate-limit";
 import Server from "../server";
 import { registerAdminRoutes } from "../ccr/admin-routes";
@@ -13,6 +14,9 @@ import type { LLMProvider } from "../types/llm";
 const testHome = vi.hoisted(() => {
   const dir = (process.env.TMPDIR || "/tmp") + "/ccr-kimi-plan-api-" + process.pid;
   process.env.CCR_CONFIG_DIR = dir;
+  // Create eagerly (synchronous node builtin is available inside hoisted) so
+  // HOME_DIR-relative writes always have their directory.
+  require("node:fs").mkdirSync(dir, { recursive: true });
   return dir;
 });
 
@@ -57,6 +61,36 @@ async function probeKimi(body: unknown): Promise<any> {
   expect(result).not.toBeNull();
   return result!;
 }
+
+describe("quota-store restore guard against a real pre-upgrade persistence file", () => {
+  const persistFile = join(testHome, "runtime", "quota-store.json");
+  const future = new Date(Date.now() + 6 * 86400_000).toISOString();
+  const kimiLegacy = { provider: "kimi", capturedAt: Date.now() - 60_000,
+    limitDaily: 100, usedDailyBalance: 31, resetTime: future,
+    totalBalance: 100, usedBalance: 0, remainingBalance: 100, resetTime7d: future };
+  const zhipu = { provider: "zhipu", capturedAt: Date.now() - 60_000, totalBalance: 48.04, currency: "CNY" };
+
+  it("drops the fake-7d Kimi entry (no baseUrl) through the config resolver", async () => {
+    mkdirSync(join(testHome, "runtime"), { recursive: true });
+    writeFileSync(persistFile, JSON.stringify([kimiLegacy, zhipu]));
+    vi.resetModules();
+    const store = await import("../services/quota-store");
+    store.initQuotaStorePersistence((name) => (name === "kimi" ? "https://api.kimi.com/coding/v1" : "https://api.z.ai/api/paas/v4"));
+    expect(store.getQuotaResult("kimi")).toBeUndefined();
+    expect(store.getQuotaResult("zhipu")).toMatchObject({ totalBalance: 48.04 });
+  });
+
+  it("keeps the entry best-effort when no resolver identifies the provider", async () => {
+    vi.resetModules();
+    const store = await import("../services/quota-store");
+    store.initQuotaStorePersistence();
+    // Pre-upgrade entry without baseUrl and without a resolver cannot be
+    // classified — it is restored rather than guessed away. (The quota route
+    // still renders its stale figures for ONE probe cycle, which is the
+    // documented best-effort boundary.)
+    expect(store.getQuotaResult("kimi")).toMatchObject({ totalBalance: 100 });
+  });
+});
 
 describe("GET /api/providers/quota with upstream-declared planWindows", () => {
   beforeAll(() => {

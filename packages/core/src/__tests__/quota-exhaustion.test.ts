@@ -51,6 +51,31 @@ describe("getQuotaWindowExhaustion", () => {
     expect(shouldRestorePersistedQuota({ ...base, baseUrl: "https://api.kimi.com/v1", planWindows: ["5h", "30d"] }, NOW)).toBe(true);
     expect(shouldRestorePersistedQuota({ ...base, baseUrl: "https://api.example.com/v1" }, NOW)).toBe(true);
     expect(shouldRestorePersistedQuota({ ...base, baseUrl: "https://api.kimi.com/v1", planWindows: ["5h"], capturedAt: NOW - 25 * 3600_000 }, NOW)).toBe(false);
+
+    // The REAL pre-upgrade shape has no baseUrl field at all — identification
+    // then runs through the caller-supplied resolver (current config).
+    const kimiResolver = (name: string) => (name === "k" ? "https://api.kimi.com/coding/v1" : undefined);
+    expect(shouldRestorePersistedQuota(base, NOW, kimiResolver)).toBe(false);
+    // Without a resolver (or with one that cannot map the provider) the
+    // entry is kept best-effort — never guessed from the provider name.
+    expect(shouldRestorePersistedQuota(base, NOW)).toBe(true);
+    expect(shouldRestorePersistedQuota(base, NOW, () => undefined)).toBe(true);
+    // Other providers resolve to non-Kimi hosts and stay untouched.
+    expect(
+      shouldRestorePersistedQuota(
+        { provider: "z", capturedAt: NOW - 60_000, totalBalance: 50 },
+        NOW,
+        () => "https://api.z.ai/api/paas/v4"
+      )
+    ).toBe(true);
+    // A resolver-supplied Kimi host with planWindows present restores normally.
+    expect(
+      shouldRestorePersistedQuota(
+        { provider: "k", capturedAt: NOW - 60_000, totalBalance: 100, usedBalance: 100, planWindows: ["5h", "7d"] },
+        NOW,
+        kimiResolver
+      )
+    ).toBe(true);
   });
 
   it("never fabricates exhaustion from missing figures", () => {

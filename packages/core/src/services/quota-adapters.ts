@@ -1955,9 +1955,10 @@ function getHostname(baseUrl: string): string | null {
   }
 }
 
-/** Host predicate for Kimi Coding Plan quota sources. Exported so the admin
- *  quota projection can recognise pre-upgrade Kimi cache entries whose stored
- *  7d figures were fabricated from the legacy top-level usage object. */
+/** Host predicate for Kimi Coding Plan quota sources. Exported so the
+ *  quota-store restore guard can recognise pre-upgrade Kimi cache entries
+ *  whose stored 7d figures were fabricated from the legacy top-level usage
+ *  object (and drop them before the router or UI consumes them). */
 export function isKimiQuotaHost(baseUrl: string | undefined): boolean {
   if (!baseUrl) return false;
   const hostname = getHostname(baseUrl);

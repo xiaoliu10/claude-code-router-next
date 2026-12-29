@@ -10,7 +10,7 @@ import { calculateTokenCount } from "../utils/router";
 import { TokenizerService } from "../services/tokenizer";
 import { getAllRateLimitInfo, initRateLimitPersistence } from "../services/rate-limit";
 import { getAllQuotaResults, initQuotaStorePersistence } from "../services/quota-store";
-import { isKimiQuotaHost, type ProviderQuotaResult } from "../services/quota-adapters";
+import type { ProviderQuotaResult } from "../services/quota-adapters";
 import { pollPluginQuota, PLUGIN_QUOTA_INLINE_BUDGET_MS } from "../services/plugin-quota";
 import { StepPlanQuotaCache, type StepPlanQuota } from "../services/step-plan-quota";
 import { isQuotaWindowExpired } from "../services/rate-limit";
@@ -271,9 +271,24 @@ function computeProviderQuota(providers: any[]): ProviderQuotaUsage[] {
 export async function registerAdminRoutes(server: any, config: any): Promise<any> {
   const _app = server.app;
 
-  // Restore persisted rate-limit and quota data from disk
+  // Restore persisted rate-limit and quota data from disk. The baseUrl
+  // resolver lets the Kimi plan-window restore guard identify pre-upgrade
+  // entries that were persisted before baseUrl recording existed.
   initRateLimitPersistence();
-  initQuotaStorePersistence();
+  initQuotaStorePersistence((providerName) => {
+    const list = Array.isArray(config?.Providers)
+      ? config.Providers
+      : Array.isArray(config?.providers)
+        ? config.providers
+        : [];
+    const hit = list.find((p: any) => p && p.name === providerName);
+    if (!hit) return undefined;
+    return typeof hit.api_base_url === "string"
+      ? hit.api_base_url
+      : typeof hit.baseUrl === "string"
+        ? hit.baseUrl
+        : undefined;
+  });
 
   _app.register(fastifyMultipart, {
     limits: {

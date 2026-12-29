@@ -395,7 +395,10 @@ class Server {
         initRateLimitPersistence();
       } catch {}
       try {
-        initQuotaStorePersistence();
+        initQuotaStorePersistence((providerName) => {
+          const hit = this.providerService?.getProviders?.().find((p: any) => p?.name === providerName);
+          return typeof hit?.baseUrl === "string" ? hit.baseUrl : undefined;
+        });
       } catch {}
       try {
         initProviderHealthPersistence();
