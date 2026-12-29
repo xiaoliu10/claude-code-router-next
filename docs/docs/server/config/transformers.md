@@ -174,6 +174,10 @@ Transforms requests to be compatible with Anthropic-style APIs:
 - Supports thinking/reasoning content blocks
 - Manages streaming responses
 
+### OpenAI
+
+Use `OpenAI` as the final request transformer for Chat Completions. It maps unified `reasoning` to `reasoning_effort` and removes the nested object. An explicit Chat effort takes precedence. Disabled thinking maps to `none`, a bare enabled switch to `medium`, and CCR's `max` to `xhigh`. Supported tiers vary by model. A later reasoning-aware adapter such as `amd` takes over the mapping; other request transformers (e.g. `maxtoken`, `sampling`) receive the already-normalized body. On `/v1/chat/completions` a single-entry `["OpenAI"]` provider stays in passthrough mode, so native Chat bodies are forwarded verbatim.
+
 ### amd
 
 Specialized transformer for AMD Radeon Cloud's OpenAI-compatible chat completions endpoint:
@@ -202,7 +206,7 @@ Specialized transformer for AMD Radeon Cloud's OpenAI-compatible chat completion
 - Converts AMD response `message.reasoning` / `delta.reasoning` into `thinking.content`, including object-shaped reasoning with string `content`. Existing thinking and `reasoning_content` are preserved; string `reasoning_content` is copied as a fallback when no thinking is present.
 - Supports JSON and SSE responses, all choices, fragmented UTF-8/data lines, comments, event boundaries, usage-only chunks, errors, and cancellation. Streaming object reasoning keeps its original metadata and copies only text to `thinking.content`, so an AMD signature cannot prematurely close an Anthropic thinking block.
 
-For Claude Code's `/v1/messages` requests, provider response transformers run first in reverse `use` order. The endpoint `AnthropicTransformer` then converts the OpenAI-shaped response to Anthropic format, reading `message.thinking.content` or `delta.thinking`. `OpenAI` itself only declares an endpoint, so `amd` is necessary to make AMD's reasoning visible. Adding `Anthropic` to the provider chain does not repeat this response conversion; `amd` leaves existing thinking and already-Anthropic payloads unchanged.
+For Claude Code's `/v1/messages` requests, provider response transformers run first in reverse `use` order. The endpoint `AnthropicTransformer` then converts the OpenAI-shaped response to Anthropic format, reading `message.thinking.content` or `delta.thinking`. The `amd` transformer converts AMD response reasoning into those fields. Adding `Anthropic` to the provider chain does not repeat this response conversion; `amd` leaves existing thinking and already-Anthropic payloads unchanged.
 
 Place `amd` after any request transformer that adds thinking parameters, so those rejected fields are removed before the request reaches AMD. The table describes this adapter's mapping policy, not every model's accepted enum: AMD currently documents Qwen3.8-27B as accepting `low` / `medium` / `xhigh` and rejecting `high`, so this adapter remaps Qwen `high` to `xhigh` instead of passing it through and triggering a 400.
 

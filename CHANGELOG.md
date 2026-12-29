@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [2.3.2462] - 2026-12-28
+
+### English
+
+- `reasoning` sent to an OpenAI Chat Completions upstream is now mapped to `reasoning_effort` (PR #285). The unified `reasoning` object the Anthropic transformer builds was serialised verbatim, so every such turn on `api.openai.com/v1/chat/completions` was refused with `400 Unknown parameter: 'reasoning'`; the first same-model retry repeated the identical body and failed the same way. The OpenAI transformer now normalises the object only when the upstream base URL is sniffed as Chat Completions: an existing `reasoning_effort` wins, `enabled: false` becomes `none`, a named effort passes through, `max` becomes `xhigh`, numeric `max_tokens` fall back to the shared think-level helper, a bare `enabled: true` becomes `medium`, and an empty object is dropped. Messages and Responses upstreams are untouched, the request body is never mutated (so fallback copies stay intact), and only an adapter that declares `handlesUnifiedReasoning` may take over the mapping — plain parameter transformers (max-token, sampling) keep receiving the normalised body. `xhigh` and `none` are still gated by the model on the OpenAI side and were not exercised against the live model in this release.
+- The contributor guide keeps release artifacts and backups out of `~/Documents`, `~/Desktop` and `~/Downloads` (PR #284): stage them under repo-ignored paths (`apps/desktop/src-tauri/target/`, `.artifacts/`, `/tmp`), never under any `dist/` (the npm publish payload), verify other paths with `git check-ignore -v`, delete staged copies only after a SHA-256 match against the published GitHub Release digest, keep one rollback anchor per install in a sibling directory, and list created artifacts in the wrap-up.
+- This release is npm-only (shared / core / cli): CCR Desktop stays at 0.1.21 and no plugin version changes. The desktop scope gate was released with an explicit recorded reason (`DESKTOP_SCOPE_ACK`); the desktop source is unchanged in this cut, and the carried desktop update manifest is published automatically by the release workflow.
+
+### 中文
+
+- 发往 OpenAI Chat Completions 上游的 `reasoning` 现在被映射为 `reasoning_effort`（PR #285）。此前 Anthropic 转换器构造的统一 `reasoning` 对象被原样序列化，导致 `api.openai.com/v1/chat/completions` 上的每个此类回合都被 `400 Unknown parameter: 'reasoning'` 拒绝；首次同模型重试重复了同样的请求体，同样失败。OpenAI 转换器现在只在上游 base URL 被识别为 Chat Completions 时归一化该对象：已有的 `reasoning_effort` 优先，`enabled: false` 变为 `none`，具名 effort 原样透传，`max` 变为 `xhigh`，数值型 `max_tokens` 回退到共享的思考档位辅助函数，裸 `enabled: true` 变为 `medium`，空对象被移除。Messages 与 Responses 上游不受影响；请求体从不被原地修改（回退副本保持完整）；只有声明了 `handlesUnifiedReasoning` 的适配器才能接管映射——普通参数转换器（max-token、sampling）继续接收归一化后的请求体。`xhigh` 与 `none` 在 OpenAI 侧仍受模型门控，本版未对真实模型实测。
+- 贡献者指南要求把发版产物与备份放在 `~/Documents`、`~/Desktop`、`~/Downloads` 之外（PR #284）：暂存在仓库忽略的路径（`apps/desktop/src-tauri/target/`、`.artifacts/`、`/tmp`），绝不放进任何 `dist/`（npm 发布载荷）；其他路径用 `git check-ignore -v` 核实；暂存副本只有在与已发布 GitHub Release 的 SHA-256 摘要一致后才删除；每个安装目录只保留一个位于同级目录的回滚锚点；收尾时列出本次创建的产物。
+- 本版只发 npm（shared / core / cli）：CCR Desktop 保持 0.1.21，插件版本无变化。desktop 范围闸门以记录在案的明确理由（`DESKTOP_SCOPE_ACK`）放行；本版未改动 desktop 源码，桌面更新清单由发版 workflow 自动携带发布。
+
 ## [2.3.2461] - 2026-12-23
 
 ### English
