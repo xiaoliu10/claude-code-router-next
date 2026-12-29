@@ -5,7 +5,7 @@
 
 import { getHealthStore } from './provider-health';
 import { captureRateLimitHeaders } from './rate-limit';
-import { getQuotaAdapter, getQuotaWindowExhaustion } from './quota-adapters';
+import { getQuotaAdapter, getQuotaWindowExhaustion, isKimiQuotaHost } from './quota-adapters';
 import { storeQuotaResult } from './quota-store';
 import { pollPluginQuota } from './plugin-quota';
 import type { ConfigProvider, LLMProvider } from '../types/llm';
@@ -629,7 +629,11 @@ export class ActiveProbeService {
             .queryQuota(quotaProvider, this.config.probeTimeoutMs, proxyUrl)
             .then(result => {
               if (result) {
-                storeQuotaResult(provider.name, result, provider.baseUrl);
+                storeQuotaResult(
+                  provider.name,
+                  result,
+                  isKimiQuotaHost(provider.baseUrl) ? "kimi" : undefined
+                );
                 this.logger?.debug?.(`Stored quota probe result for ${provider.name}`);
 
                 // Check if quota is exhausted and mark as unhealthy. The

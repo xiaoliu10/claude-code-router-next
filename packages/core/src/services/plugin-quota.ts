@@ -15,6 +15,7 @@
 import type { ProviderQuotaFigures } from "../provider-plugins/types";
 import type { LLMProvider } from "../types/llm";
 import { storeQuotaResult } from "./quota-store";
+import { isKimiQuotaHost } from "./quota-adapters";
 
 /** Per-provider refresh interval for the plugin quota seam. */
 export const PLUGIN_QUOTA_TTL_MS = 60_000;
@@ -78,8 +79,9 @@ export async function pollPluginQuota(
     try {
       const figures = await runtime.fetchQuota!(provider);
       if (figures) {
-        const baseUrl = typeof provider.baseUrl === "string" ? provider.baseUrl : undefined;
-        storeQuotaResult(providerName, figures, baseUrl);
+        // Persist only the coarse adapter kind, never the endpoint URL.
+        const quotaKind = isKimiQuotaHost(provider.baseUrl) ? "kimi" as const : undefined;
+        storeQuotaResult(providerName, figures, quotaKind);
       }
     } catch {
       // A failing quota endpoint must never break the quota route or the

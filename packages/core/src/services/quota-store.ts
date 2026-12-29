@@ -1,5 +1,4 @@
 import type { ProviderQuotaResult } from "./quota-adapters";
-import { isKimiQuotaHost } from "./quota-adapters";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { join } from "path";
 import { HOME_DIR } from "@wengine-ai/claude-code-router-shared";
@@ -7,9 +6,10 @@ import { HOME_DIR } from "@wengine-ai/claude-code-router-shared";
 export interface StoredQuotaResult extends ProviderQuotaResult {
   provider: string;
   capturedAt: number;
-  /** Inference base URL of the probed provider, recorded so the admin quota
-   *  projection can classify legacy cache entries by their quota adapter. */
-  baseUrl?: string;
+  /** Coarse quota-adapter identity recorded at probe time. Deliberately NOT
+   *  the base URL — provider endpoints can embed credentials or tenant paths,
+   *  and nothing downstream needs more than the adapter kind. */
+  quotaKind?: "kimi";
 }
 
 const RUNTIME_DIR = join(HOME_DIR, "runtime");
@@ -22,7 +22,7 @@ let saveTimer: ReturnType<typeof setInterval> | null = null;
 export function storeQuotaResult(
   providerName: string,
   result: ProviderQuotaResult,
-  baseUrl?: string
+  quotaKind?: "kimi"
 ): void {
   if (!providerName) return;
 
@@ -30,7 +30,7 @@ export function storeQuotaResult(
     ...result,
     provider: providerName,
     capturedAt: Date.now(),
-    ...(baseUrl ? { baseUrl } : {}),
+    ...(quotaKind ? { quotaKind } : {}),
   });
 }
 
@@ -52,44 +52,44 @@ export function clearQuotaStore(): void {
 
 // --- Persistence ---
 
-/** Maps a provider name to its current inference base URL (config lookup). */
-export type QuotaBaseUrlResolver = (providerName: string) => string | undefined;
+/** Maps a provider name to its quota-adapter kind (current-config lookup). */
+export type QuotaKindResolver = (providerName: string) => "kimi" | undefined;
 
 /**
  * Pure restore guard for persisted quota entries (unit-testable).
- * resolveBaseUrl identifies pre-upgrade entries that were persisted before
- * baseUrl was recorded — without it they are kept best-effort (never guessed
- * from the provider name).
+ * resolveKind identifies pre-upgrade entries that were persisted before
+ * quotaKind tagging existed — without it they are kept best-effort (never
+ * guessed from the provider name).
  */
 export function shouldRestorePersistedQuota(
   item: unknown,
   now: number,
-  resolveBaseUrl?: QuotaBaseUrlResolver
+  resolveKind?: QuotaKindResolver
 ): boolean {
   if (!item || typeof item !== "object" || typeof (item as { provider?: unknown }).provider !== "string") {
     return false;
   }
-  const entry = item as { provider: string; capturedAt?: number; baseUrl?: string; planWindows?: unknown };
+  const entry = item as { provider: string; capturedAt?: number; quotaKind?: string; planWindows?: unknown };
   // Skip entries older than 24 hours — quota data goes stale
   if (entry.capturedAt && now - entry.capturedAt > 24 * 60 * 60 * 1000) return false;
   // Pre-upgrade Kimi cache entries lack planWindows and carry a 7d pair
   // fabricated from the legacy top-level usage object; drop them so the
   // first post-upgrade probe repopulates with window-aware figures instead
   // of briefly showing (or routing on) the fake 7d. Entries written before
-  // baseUrl recording resolve their host through the current config.
-  const baseUrl = entry.baseUrl || resolveBaseUrl?.(entry.provider);
-  if (isKimiQuotaHost(baseUrl) && !Array.isArray(entry.planWindows)) return false;
+  // kind tagging resolve their kind through the current config.
+  const kind = entry.quotaKind || resolveKind?.(entry.provider);
+  if (kind === "kimi" && !Array.isArray(entry.planWindows)) return false;
   return true;
 }
 
-function loadFromDisk(resolveBaseUrl?: QuotaBaseUrlResolver): void {
+function loadFromDisk(resolveKind?: QuotaKindResolver): void {
   try {
     if (!existsSync(PERSIST_FILE)) return;
     const data = JSON.parse(readFileSync(PERSIST_FILE, "utf-8"));
     if (!Array.isArray(data)) return;
     const now = Date.now();
     for (const item of data) {
-      if (shouldRestorePersistedQuota(item, now, resolveBaseUrl)) {
+      if (shouldRestorePersistedQuota(item, now, resolveKind)) {
         quotaStore.set(item.provider, item);
       }
     }
@@ -113,10 +113,10 @@ function saveToDisk(): void {
 /**
  * Initialize persistence: load from disk and set up periodic save.
  */
-export function initQuotaStorePersistence(resolveBaseUrl?: QuotaBaseUrlResolver): void {
+export function initQuotaStorePersistence(resolveKind?: QuotaKindResolver): void {
   if (persistenceInitialized) return;
   persistenceInitialized = true;
-  loadFromDisk(resolveBaseUrl);
+  loadFromDisk(resolveKind);
   saveTimer = setInterval(saveToDisk, 60_000);
   saveTimer.unref?.();
   process.on("exit", saveToDisk);

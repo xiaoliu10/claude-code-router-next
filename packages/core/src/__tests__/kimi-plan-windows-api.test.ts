@@ -70,21 +70,27 @@ describe("quota-store restore guard against a real pre-upgrade persistence file"
     totalBalance: 100, usedBalance: 0, remainingBalance: 100, resetTime7d: future };
   const zhipu = { provider: "zhipu", capturedAt: Date.now() - 60_000, totalBalance: 48.04, currency: "CNY" };
 
-  it("drops the fake-7d Kimi entry (no baseUrl) through the config resolver", async () => {
+  it("drops the fake-7d Kimi entry (no quotaKind) through the config resolver", async () => {
     mkdirSync(join(testHome, "runtime"), { recursive: true });
     writeFileSync(persistFile, JSON.stringify([kimiLegacy, zhipu]));
     vi.resetModules();
     const store = await import("../services/quota-store");
-    store.initQuotaStorePersistence((name) => (name === "kimi" ? "https://api.kimi.com/coding/v1" : "https://api.z.ai/api/paas/v4"));
+    store.initQuotaStorePersistence((name) => (name === "kimi" ? "kimi" : undefined));
     expect(store.getQuotaResult("kimi")).toBeUndefined();
     expect(store.getQuotaResult("zhipu")).toMatchObject({ totalBalance: 48.04 });
+    // The seeded pre-upgrade fixture must not contain provider endpoints.
+    expect(JSON.stringify([kimiLegacy, zhipu])).not.toContain("api.kimi.com");
   });
 
   it("keeps the entry best-effort when no resolver identifies the provider", async () => {
+    // Independent fixture for THIS case — never rely on the previous test's
+    // file side effects.
+    mkdirSync(join(testHome, "runtime"), { recursive: true });
+    writeFileSync(persistFile, JSON.stringify([kimiLegacy, zhipu]));
     vi.resetModules();
     const store = await import("../services/quota-store");
     store.initQuotaStorePersistence();
-    // Pre-upgrade entry without baseUrl and without a resolver cannot be
+    // Pre-upgrade entry without quotaKind and without a resolver cannot be
     // classified — it is restored rather than guessed away. (The quota route
     // still renders its stale figures for ONE probe cycle, which is the
     // documented best-effort boundary.)
@@ -124,7 +130,7 @@ describe("GET /api/providers/quota with upstream-declared planWindows", () => {
           limit_month_total: { used_ratio: 0.0794, reset_time: future30d },
         },
       });
-      storeQuotaResult("kimi", figures);
+      storeQuotaResult("kimi", figures, "kimi");
 
       const res = await server.app.inject({ method: "GET", url: "/api/providers/quota" });
       expect(res.statusCode).toBe(200);
@@ -162,7 +168,7 @@ describe("GET /api/providers/quota with upstream-declared planWindows", () => {
           limit_7d: { used_ratio: 0.4, reset_time: future7d },
         },
       });
-      storeQuotaResult("kimi", figures);
+      storeQuotaResult("kimi", figures, "kimi");
 
       const res = await server.app.inject({ method: "GET", url: "/api/providers/quota" });
       expect(res.statusCode).toBe(200);
@@ -214,7 +220,7 @@ describe("GET /api/providers/quota with upstream-declared planWindows", () => {
           limit_month_total: { used_ratio: 0.1, reset_time: future30d },
         },
       });
-      storeQuotaResult("kimi", figures, "https://api.kimi.com/coding/v1");
+      storeQuotaResult("kimi", figures, "kimi");
       const res = await server.app.inject({ method: "GET", url: "/api/providers/quota" });
       const row = res.json().quotas.find((q: any) => q.provider === "kimi");
       // 5h must publish NOTHING (not header 100/1000, not header-100 with limit 50,
@@ -245,7 +251,7 @@ describe("GET /api/providers/quota with upstream-declared planWindows", () => {
       });
       expect(figures.resetTime).toBe(future5h);
       expect(figures.resetTime7d).toBeUndefined();
-      storeQuotaResult("kimi", figures, "https://api.kimi.com/coding/v1");
+      storeQuotaResult("kimi", figures, "kimi");
       const res = await server.app.inject({ method: "GET", url: "/api/providers/quota" });
       const row = res.json().quotas.find((q: any) => q.provider === "kimi");
       expect(row.planWindows).toEqual(["5h", "7d"]);

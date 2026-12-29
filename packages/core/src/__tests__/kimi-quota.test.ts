@@ -201,8 +201,96 @@ describe("KimiCodingPlanQuotaAdapter plan windows (5h / 7d / 30d)", () => {
     });
     expect(result?.totalBalance).toBeUndefined();
     expect(result?.usedBalance).toBeUndefined();
-    expect(getQuotaWindowExhaustion(result)?.window).toBe("30d");
+    expect(getQuotaWindowExhaustion(result, Date.parse(RESET_30D) - 60_000)?.window).toBe("30d");
     expect(getQuotaWindowExhaustion(result, Date.parse(RESET_30D) + 1)).toBeNull();
+  });
+
+  it("does not fabricate 7d when the monthly window arrives ONLY through limits[]", async () => {
+    mockPayload({
+      limits: [
+        { window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" }, detail: { limit: "100", used: "31", resetTime: RESET_5H } },
+        { window: { duration: 43200, timeUnit: "TIME_UNIT_MINUTE" }, detail: { limit: "100", used: "8", resetTime: RESET_30D } },
+      ],
+      // Legacy top-level object with fully-depleted figures: must never be
+      // reinterpreted as a weekly allowance once a real monthly window exists.
+      usage: { limit: "100", remaining: "0" },
+    });
+    const result = await getQuotaAdapter("https://api.kimi.com/coding/v1")!.queryQuota(provider, 1000);
+    expect(result).toMatchObject({
+      limitDaily: 100, usedDailyBalance: 31,
+      limitMonthly: 100, usedMonthlyBalance: 8, resetTimeMonthly: RESET_30D,
+      planWindows: ["5h", "30d"],
+    });
+    expect(result?.totalBalance).toBeUndefined();
+    expect(result?.usedBalance).toBeUndefined();
+    expect(result?.remainingBalance).toBeUndefined();
+    expect(result?.resetTime7d).toBeUndefined();
+    // 8/100 is a healthy declared monthly window — never a fake 7d row and
+    // never an exhaustion gate.
+    expect(getQuotaWindowExhaustion(result, Date.parse(RESET_30D) - 60_000)).toBeNull();
+  });
+
+  it("gates the declared monthly exhaustion (limits[]-only shape) and clears it past the reset", async () => {
+    mockPayload({
+      limits: [
+        { window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" }, detail: { limit: "100", used: "31", resetTime: RESET_5H } },
+        { window: { duration: 43200, timeUnit: "TIME_UNIT_MINUTE" }, detail: { limit: "100", used: "100", resetTime: RESET_30D } },
+      ],
+      usage: { limit: "100", remaining: "0" },
+    });
+    const result = await getQuotaAdapter("https://api.kimi.com/coding/v1")!.queryQuota(provider, 1000);
+    expect(result).toMatchObject({ planWindows: ["5h", "30d"] });
+    expect(result?.totalBalance).toBeUndefined();
+    // A truly exhausted declared monthly window IS the exhaustion signal…
+    expect(getQuotaWindowExhaustion(result, Date.parse(RESET_30D) - 60_000)?.window).toBe("30d");
+    // …and it clears once the reset passed, before any fresh probe.
+    expect(getQuotaWindowExhaustion(result, Date.parse(RESET_30D) + 1)).toBeNull();
+  });
+
+  it("prefers the most complete candidate instead of letting limit-only keys shadow usable figures", async () => {
+    const payload = structuredClone(legacyPlanPayload) as Record<string, any>;
+    payload.usages.limit_month_total = { limit: "100" };
+    payload.usages.limit_month_code = { used_ratio: 0.2, reset_time: RESET_30D };
+    payload.usages.limit_7d = { limit: "500" };
+    payload.usages.limit_week = { used_ratio: 0.4, reset_time: RESET_7D };
+    mockPayload(payload);
+    const result = await getQuotaAdapter("https://api.kimi.com/coding/v1")!.queryQuota(provider, 1000);
+    expect(result).toMatchObject({
+      limitMonthly: 100, usedMonthlyBalance: 20, resetTimeMonthly: RESET_30D,
+      totalBalance: 100, usedBalance: 40, resetTime7d: RESET_7D,
+      planWindows: ["5h", "7d", "30d"],
+    });
+  });
+
+  it("keeps 0.999999999 below the cap and reaches exactly 100 only at ratio 1", async () => {
+    const below = structuredClone(legacyPlanPayload) as Record<string, any>;
+    below.limits = [];
+    below.usages = { limit_5h: { used_ratio: 0.999999999 } };
+    mockPayload(below);
+    const r1 = await getQuotaAdapter("https://api.kimi.com/coding/v1")!.queryQuota(provider, 1000);
+    expect(r1).toMatchObject({ limitDaily: 100, usedDailyBalance: 99.9999999 });
+    expect(getQuotaWindowExhaustion(r1)).toBeNull();
+
+    const cap = structuredClone(below) as Record<string, any>;
+    cap.usages = { limit_5h: { used_ratio: 1 } };
+    mockPayload(cap);
+    const r2 = await getQuotaAdapter("https://api.kimi.com/coding/v1")!.queryQuota(provider, 1000);
+    expect(r2).toMatchObject({ limitDaily: 100, usedDailyBalance: 100 });
+    expect(getQuotaWindowExhaustion(r2)?.window).toBe("5h");
+  });
+
+  it("treats negative ratio figures as absent instead of fabricating 0% usage", async () => {
+    const payload = structuredClone(legacyPlanPayload) as Record<string, any>;
+    payload.limits = [{ window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" }, detail: { limit: "100", used: "-5" } }];
+    payload.usages.limit_5h = { used_ratio: -0.2 };
+    mockPayload(payload);
+    const result = await getQuotaAdapter("https://api.kimi.com/coding/v1")!.queryQuota(provider, 1000);
+    // Negative usage (from either channel) is absent data: the known limit
+    // stays, no usage is invented — admin will not publish this slot either.
+    expect(result?.usedDailyBalance).toBeUndefined();
+    expect(result?.limitDaily).toBe(100);
+    expect(result?.planWindows).toEqual(["5h", "30d"]);
+    expect(getQuotaWindowExhaustion(result)).toBeNull();
   });
 
   it("requests identity encoding and tolerates malformed reset timestamps", async () => {

@@ -10,7 +10,7 @@ import { calculateTokenCount } from "../utils/router";
 import { TokenizerService } from "../services/tokenizer";
 import { getAllRateLimitInfo, initRateLimitPersistence } from "../services/rate-limit";
 import { getAllQuotaResults, initQuotaStorePersistence } from "../services/quota-store";
-import type { ProviderQuotaResult } from "../services/quota-adapters";
+import { isKimiQuotaHost, type ProviderQuotaResult } from "../services/quota-adapters";
 import { pollPluginQuota, PLUGIN_QUOTA_INLINE_BUDGET_MS } from "../services/plugin-quota";
 import { StepPlanQuotaCache, type StepPlanQuota } from "../services/step-plan-quota";
 import { isQuotaWindowExpired } from "../services/rate-limit";
@@ -271,9 +271,10 @@ function computeProviderQuota(providers: any[]): ProviderQuotaUsage[] {
 export async function registerAdminRoutes(server: any, config: any): Promise<any> {
   const _app = server.app;
 
-  // Restore persisted rate-limit and quota data from disk. The baseUrl
-  // resolver lets the Kimi plan-window restore guard identify pre-upgrade
-  // entries that were persisted before baseUrl recording existed.
+  // Restore persisted rate-limit and quota data from disk. The kind resolver
+  // (derived from the current config, never persisted itself) lets the Kimi
+  // plan-window restore guard identify pre-upgrade entries written before
+  // kind tagging existed.
   initRateLimitPersistence();
   initQuotaStorePersistence((providerName) => {
     const list = Array.isArray(config?.Providers)
@@ -283,11 +284,12 @@ export async function registerAdminRoutes(server: any, config: any): Promise<any
         : [];
     const hit = list.find((p: any) => p && p.name === providerName);
     if (!hit) return undefined;
-    return typeof hit.api_base_url === "string"
+    const url = typeof hit.api_base_url === "string"
       ? hit.api_base_url
       : typeof hit.baseUrl === "string"
         ? hit.baseUrl
         : undefined;
+    return isKimiQuotaHost(url) ? ("kimi" as const) : undefined;
   });
 
   _app.register(fastifyMultipart, {
