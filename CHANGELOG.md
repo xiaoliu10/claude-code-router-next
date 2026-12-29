@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2.3.2463] - 2026-12-29
 
 ### English
 
