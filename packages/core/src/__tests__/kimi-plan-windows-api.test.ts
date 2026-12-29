@@ -140,7 +140,7 @@ describe("GET /api/providers/quota with upstream-declared planWindows", () => {
       expect(row.used5h).toBe(31);
       expect(row.reset5h).toBe(future5h);
       expect(row.limit30d).toBe(100);
-      expect(row.used30d).toBe(7.94);
+      expect(row.used30d).toBeCloseTo(7.94, 6);
       expect(row.reset30d).toBe(future30d);
       expect(row.limit7d).toBeUndefined();
       expect(row.reset7d).toBeUndefined();

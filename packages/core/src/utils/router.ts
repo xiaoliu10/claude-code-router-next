@@ -14,7 +14,7 @@ import { ConfigService } from "../services/config";
 import { TokenizerService } from "../services/tokenizer";
 import { getHealthStore } from "../services/provider-health";
 import { getQuotaResult } from "../services/quota-store";
-import { getQuotaWindowExhaustion } from "../services/quota-adapters";
+import { getQuotaWindowExhaustion, type ProviderQuotaResult } from "../services/quota-adapters";
 import { getFallbackPromotionStore } from "./fallback-promotion";
 import {
   routeWithConcurrencyPriority,
@@ -490,15 +490,19 @@ export function diagnoseResolutionFailure(
     };
   }
   const healthStore = getHealthStore();
+  const quotaResult = getQuotaResult(provider.name);
+  // A quota breaker opened for exhaustion must not keep blocking after the
+  // sample's reset passed — lift it here so routing resumes before the next
+  // periodic probe lands. Independent cooldowns and non-quota failures stay.
+  liftExpiredQuotaBreaker(provider.name, String(model), quotaResult);
   if (!healthStore.isAvailable(provider.name, String(model), provider.apiKey?.startsWith("ccr-managed-") === true || provider.api_key?.startsWith("ccr-managed-") === true)) {
     return {
       reason: `model "${routeModel}" in provider "${providerName}" is temporarily unavailable (health fail-pool)`,
       code: "model_unhealthy",
     };
   }
-  const quotaResult = getQuotaResult(provider.name);
-  // Shared exhaustion judgement (includes reset-expiry short-circuit and the
-  // monthly cap for plans without a weekly window, e.g. Kimi legacy).
+  // Shared exhaustion judgement (reset-expiry short-circuit; the monthly cap
+  // participates only for probes that declare a 30d plan window).
   const exhaustion = getQuotaWindowExhaustion(quotaResult);
   if (exhaustion) {
     return {
@@ -510,6 +514,31 @@ export function diagnoseResolutionFailure(
     reason: `unable to resolve model "${configuredModel}"`,
     code: "resolution_failed",
   };
+}
+
+/**
+ * Lift a breaker that a quota probe opened for exhaustion once the underlying
+ * sample's reset has already passed and no declared window is genuinely
+ * exhausted any more. Routing must not stay blocked until the next periodic
+ * probe lands. Only breakers whose lastError is a quota exhaustion are
+ * touched: an active rate-limit cooldown (rateLimitUntil) and non-quota
+ * failures are preserved.
+ */
+export function liftExpiredQuotaBreaker(
+  providerName: string,
+  modelName: string,
+  quotaResult: ProviderQuotaResult | undefined
+): void {
+  if (!quotaResult) return;
+  if (getQuotaWindowExhaustion(quotaResult) !== null) return;
+  const healthStore = getHealthStore();
+  const state = healthStore.getState(providerName, modelName);
+  if (
+    state && state.status === 'open' && !state.rateLimitUntil &&
+    state.lastError?.includes('Quota exhausted')
+  ) {
+    healthStore.recover(providerName, modelName);
+  }
 }
 
 function resolveConfiguredModel(
@@ -580,16 +609,19 @@ function resolveConfiguredModel(
     }
   }
 
-  // Check health status - skip if model is in fail pool
+  // Check quota status - skip if provider quota is exhausted
+  const quotaResult = getQuotaResult(found.provider.name);
+
+  // Check health status - skip if model is in fail pool. A stale quota
+  // breaker is lifted first so routing resumes across the reset boundary.
   if (!skipHealthCheck) {
     const healthStore = getHealthStore();
+    liftExpiredQuotaBreaker(found.provider.name, found.model, quotaResult);
     if (!healthStore.isAvailable(found.provider.name, found.model, found.provider.apiKey?.startsWith("ccr-managed-") === true || found.provider.api_key?.startsWith("ccr-managed-") === true)) {
       return null; // Model is unavailable, return null to signal skip
     }
   }
 
-  // Check quota status - skip if provider quota is exhausted
-  const quotaResult = getQuotaResult(found.provider.name);
   if (getQuotaWindowExhaustion(quotaResult)) {
     return null; // Quota exhausted (with reset-expiry short-circuit), skip
   }

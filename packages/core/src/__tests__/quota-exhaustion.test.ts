@@ -50,6 +50,26 @@ describe("getQuotaWindowExhaustion", () => {
     }, NOW)).toBeNull();
   });
 
+  it("keeps undeclared windows out of the exhaustion check for metadata-carrying samples", () => {
+    // A Kimi sample that declares only 5h+30d must not be gated by a stale
+    // 7d pair (e.g. a pre-upgrade mirror) hiding in the same object.
+    expect(getQuotaWindowExhaustion({
+      planWindows: ["5h", "30d"],
+      totalBalance: 100, usedBalance: 100,
+      limitDaily: 100, usedDailyBalance: 99,
+    }, NOW)).toBeNull();
+    // Declared and exhausted → gated.
+    expect(getQuotaWindowExhaustion({
+      planWindows: ["5h", "30d"],
+      limitDaily: 100, usedDailyBalance: 100, resetTime: future(60_000),
+    }, NOW)?.window).toBe("5h");
+    // With no planWindows metadata the 5h/7d checks keep their original
+    // unconditional semantics (header/token adapters never declared windows).
+    expect(getQuotaWindowExhaustion({
+      totalBalance: 100, usedBalance: 100,
+    }, NOW)?.window).toBe("7d");
+  });
+
   it("never turns Aliyun percentage monthly caps into routing or breaker gates", () => {
     // fractionToPercent's 2dp rounding maps 0.99996 onto exactly 100 — the
     // declaration gate must keep this pre-existing adapter behaviour from

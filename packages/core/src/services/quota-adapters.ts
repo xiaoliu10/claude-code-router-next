@@ -972,10 +972,13 @@ function kimiUsageEntry(usages: unknown, keys: readonly string[]): any {
     const value = map[key];
     if (!value || typeof value !== "object" || Array.isArray(value)) continue;
     const e = value as Record<string, unknown>;
-    const limit = parseOptionalNumber(e.limit);
-    const used = parseOptionalNumber(e.used);
-    const remaining = parseOptionalNumber(e.remaining);
-    const ratio = parseOptionalNumber(e.used_ratio);
+    // Negative figures are upstream noise: filter BEFORE scoring so a
+    // placeholder with a negative used/remaining cannot outrank (or
+    // masquerade as) a complete fallback candidate.
+    const limit = kimiNonNegative(parseOptionalNumber(e.limit));
+    const used = kimiNonNegative(parseOptionalNumber(e.used));
+    const remaining = kimiNonNegative(parseOptionalNumber(e.remaining));
+    const ratio = kimiNonNegative(parseOptionalNumber(e.used_ratio));
     let score = 0;
     if (limit !== undefined && limit > 0 && (used !== undefined || remaining !== undefined)) score = 3;
     else if (ratio !== undefined) score = 2;
@@ -989,27 +992,26 @@ function kimiUsageEntry(usages: unknown, keys: readonly string[]): any {
   return best?.entry;
 }
 
-/** Whether a limits[].detail object carries at least one finite quota figure. */
-function kimiDetailHasFigures(detail: unknown): boolean {
-  if (!detail || typeof detail !== "object") return false;
-  const d = detail as Record<string, unknown>;
-  return ["limit", "used", "remaining"].some((key) => parseOptionalNumber(d[key]) !== undefined);
-}
-
 /**
  * Resolve one Kimi rate-limit window on a single coherent (limit, used) scale.
  * Prefer exact limits[].detail counts when both sides are known; otherwise use
  * the usages entry (exact pair or used_ratio on a 0–100 scale). Never mix a raw
  * detail limit with a percentage usage figure.
  */
+/** Finite, non-negative figure; anything else (negative, NaN, null) is absent
+ *  data — never a fabricated 0% usage or a negative quota. */
+function kimiNonNegative(value: number | undefined): number | undefined {
+  return value !== undefined && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
 function resolveKimiWindow(
   detail: any,
   usageEntry: any
 ): { limit?: number; used?: number; reset?: string } {
   const d = detail && typeof detail === "object" ? detail : {};
-  const dLimit = parseOptionalNumber(d.limit);
-  const dUsed = parseOptionalNumber(d.used);
-  const dRemaining = parseOptionalNumber(d.remaining);
+  const dLimit = kimiNonNegative(parseOptionalNumber(d.limit));
+  const dUsed = kimiNonNegative(parseOptionalNumber(d.used));
+  const dRemaining = kimiNonNegative(parseOptionalNumber(d.remaining));
   const dUsedResolved =
     dUsed !== undefined
       ? dUsed
@@ -1018,37 +1020,36 @@ function resolveKimiWindow(
         : undefined;
 
   const u = usageEntry && typeof usageEntry === "object" ? usageEntry : {};
-  const uLimit = parseOptionalNumber(u.limit);
-  const uUsed = parseOptionalNumber(u.used);
-  const uRemaining = parseOptionalNumber(u.remaining);
+  const uLimit = kimiNonNegative(parseOptionalNumber(u.limit));
+  const uUsed = kimiNonNegative(parseOptionalNumber(u.used));
+  const uRemaining = kimiNonNegative(parseOptionalNumber(u.remaining));
   let uPair: { limit: number; used: number } | undefined;
   if (uLimit !== undefined && uLimit > 0) {
     if (uUsed !== undefined) uPair = { limit: uLimit, used: uUsed };
     else if (uRemaining !== undefined) uPair = { limit: uLimit, used: Math.max(0, uLimit - uRemaining) };
   }
   if (!uPair) {
-    const ratio = parseOptionalNumber(u.used_ratio);
-    // Keep ratio precision (8 decimal places on the 0–100 scale), NOT the
-    // 2dp percent rounding of fractionToPercent: rounding to 2dp turns ratios
-    // in [0.99995, 1) into 100 and fabricates exhaustion (router + breaker
-    // react to used >= limit). The 8dp form also keeps 0.999999999 strictly
-    // below 100 and strips IEEE-754 multiplication dust (0.0794 → 7.94).
-    // Negative ratios are upstream noise — never a fabricated 0% usage.
-    if (ratio !== undefined && Number.isFinite(ratio) && ratio >= 0) {
-      uPair = { limit: 100, used: Math.round(ratio * 1e10) / 1e8 };
+    const ratio = kimiNonNegative(parseOptionalNumber(u.used_ratio));
+    // RAW scale — no rounding anywhere before the exhaustion comparison, so
+    // every representable ratio < 1 (0.99996, 0.999999999, 0.99999999999, …)
+    // stays strictly below the 100 cap and only ratio >= 1 reaches it.
+    // IEEE-754 dust (0.0794 → 7.9399999999999995) is display-level noise.
+    if (ratio !== undefined) {
+      uPair = { limit: 100, used: ratio * 100 };
     }
   }
 
   const pair =
-    dLimit !== undefined && dUsedResolved !== undefined && dLimit >= 0 && dUsedResolved >= 0
+    dLimit !== undefined && dUsedResolved !== undefined
       ? { limit: dLimit, used: dUsedResolved }
       : uPair;
 
   const rawLimit = pair ? pair.limit : dLimit !== undefined ? dLimit : uLimit;
   const rawUsed = pair ? pair.used : undefined;
-  // Publish only sane, finite figures; negatives are treated as absent data.
-  const limit = typeof rawLimit === "number" && Number.isFinite(rawLimit) && rawLimit >= 0 ? rawLimit : undefined;
-  const used = typeof rawUsed === "number" && Number.isFinite(rawUsed) && rawUsed >= 0 ? rawUsed : undefined;
+  const limit = kimiNonNegative(rawLimit);
+  const used = kimiNonNegative(rawUsed);
+  // detail and usageEntry always describe the SAME window — the reset may be
+  // borrowed between those two sources only, never across windows.
   const reset = tryParseDate(d.resetTime) ?? tryParseDate(u.reset_time);
   return { limit, used, reset };
 }
@@ -1079,11 +1080,7 @@ class KimiCodingPlanQuotaAdapter extends BaseQuotaAdapter {
       const usages = payload.usages;
       const monthlyUsage = kimiUsageEntry(usages, KIMI_MONTHLY_USAGE_KEYS);
       const weeklyUsage = kimiUsageEntry(usages, KIMI_WEEKLY_USAGE_KEYS);
-      // A plan reports a monthly window through EITHER channel — a 30-day
-      // entry in limits[] or a monthly key under usages. Legacy 5h+30d plans
-      // use both, and some payloads only expose the monthly window in one.
       const monthlyDetail = kimiDetailForDuration(limits, KIMI_MONTH_MS);
-      const monthlyReported = kimiDetailHasFigures(monthlyDetail) || monthlyUsage !== undefined;
 
       // 5-hour window: exact limits detail preferred, usages.limit_5h fills gaps.
       const w5h = resolveKimiWindow(
@@ -1098,35 +1095,20 @@ class KimiCodingPlanQuotaAdapter extends BaseQuotaAdapter {
       // 7d/monthly reset and never a bare 5h reset with no figures.
       if (w5h.reset && has5h) result.resetTime = w5h.reset;
 
-      // Weekly (7d) window. Only fall back to legacy top-level usage when the
-      // payload does not report a monthly plan window: legacy 5h+30d plans also
-      // carry a top-level usage object that is NOT a 7-day allowance (treating
-      // it as 7d fabricates a weekly cap the plan does not have).
+      // Weekly (7d) window: ONLY an explicit weekly window can populate it —
+      // a 7-day entry in limits[] or a weekly key under usages. The legacy
+      // top-level usage object declares no window duration: Kimi removed the
+      // weekly cap from personal plans entirely (old and new tiers alike),
+      // and the same object appears on 5h+30d plans — attributing it to 7d
+      // fabricated a weekly quota (and even a fake exhaustion gate) the plan
+      // does not have. A plan without an explicit weekly window renders
+      // nothing for 7d, on every surface.
       const detail7d = kimiDetailForDuration(limits, KIMI_WEEK_MS);
       if (detail7d !== undefined || weeklyUsage !== undefined) {
         const w7d = resolveKimiWindow(detail7d, weeklyUsage);
         if (w7d.limit !== undefined) result.totalBalance = w7d.limit;
         if (w7d.used !== undefined) result.usedBalance = w7d.used;
         if (w7d.reset) result.resetTime7d = w7d.reset;
-      } else if (!monthlyReported) {
-        const usage = payload.usage;
-        if (usage && typeof usage === "object") {
-          const limit = parseOptionalNumber(usage.limit);
-          const remaining = parseOptionalNumber(usage.remaining);
-          const used = parseOptionalNumber(usage.used);
-          const reset = tryParseDate(usage.resetTime);
-
-          if (limit !== undefined) {
-            result.totalBalance = limit;
-            if (used !== undefined) {
-              result.usedBalance = used;
-            } else if (remaining !== undefined) {
-              result.usedBalance = Math.max(0, limit - remaining);
-              result.remainingBalance = remaining;
-            }
-          }
-          if (reset) result.resetTime7d = reset;
-        }
       }
 
       // Monthly (30d) window: prefer overall monthly total over the code-only
@@ -2015,7 +1997,17 @@ export function getQuotaWindowExhaustion(
     typeof iso === "string" && Number.isFinite(Date.parse(iso)) &&
     Date.parse(iso) <= nowMs;
 
+  // When the probe declared its plan windows (Kimi), ONLY declared windows
+  // participate: an undeclared slot's figures are contamination (local token
+  // counts, mirrors) and must never gate routing. Adapters without the
+  // metadata keep their original 5h/7d semantics and never gain a monthly
+  // gate — a budget mirrored into the monthly fields is not a new breaker.
+  const declared = Array.isArray(result.planWindows)
+    ? new Set<string>(result.planWindows)
+    : null;
+
   if (
+    (!declared || declared.has("5h")) &&
     typeof result.limitDaily === "number" && result.limitDaily > 0 &&
     typeof result.usedDailyBalance === "number" &&
     result.usedDailyBalance >= result.limitDaily &&
@@ -2028,6 +2020,7 @@ export function getQuotaWindowExhaustion(
   }
 
   if (
+    (!declared || declared.has("7d")) &&
     typeof result.totalBalance === "number" && result.totalBalance > 0 &&
     typeof result.usedBalance === "number" &&
     result.usedBalance >= result.totalBalance &&
@@ -2040,13 +2033,12 @@ export function getQuotaWindowExhaustion(
   }
 
   // The monthly slot is a NEW exhaustion surface, so it is honoured ONLY when
-  // the probe explicitly declared a 30d plan window (planWindows includes
-  // "30d", e.g. Kimi legacy plans). Adapters that merely mirror a budget into
-  // the monthly fields (Aliyun token-plan percentages, LiteLLM key budgets)
-  // keep their pre-existing routing semantics — this change must not silently
-  // add a breaker gate they never opted into.
+  // the probe explicitly declared a 30d plan window. Adapters that merely
+  // mirror a budget into the monthly fields (Aliyun token-plan percentages,
+  // LiteLLM key budgets) keep their pre-existing routing semantics — this
+  // change must not silently add a breaker gate they never opted into.
   if (
-    Array.isArray(result.planWindows) && result.planWindows.includes("30d") &&
+    declared !== null && declared.has("30d") &&
     typeof result.limitMonthly === "number" && result.limitMonthly > 0 &&
     typeof result.usedMonthlyBalance === "number" &&
     result.usedMonthlyBalance >= result.limitMonthly &&
