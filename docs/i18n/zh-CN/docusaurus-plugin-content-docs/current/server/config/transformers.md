@@ -177,7 +177,7 @@ interface UnifiedMessage {
 
 ### OpenAI
 
-使用 Chat Completions 时，将 `OpenAI` 放在请求转换链末尾。它将统一的 `reasoning` 转换为 `reasoning_effort`，并移除原对象。客户端显式指定的 Chat 档位优先。关闭思考映射为 `none`，仅开启思考而未指定档位或预算时使用 `medium`，CCR 的 `max` 映射为 `xhigh`。各模型支持的档位有所不同。如果后面还有 `amd` 等供应商专用请求转换器，则由它处理思考参数。
+使用 Chat Completions 时，将 `OpenAI` 放在请求转换链末尾。它将统一的 `reasoning` 转换为 `reasoning_effort`，并移除原对象。客户端显式指定的 Chat 档位优先。关闭思考映射为 `none`，仅开启思考而未指定档位或预算时使用 `medium`，CCR 的 `max` 映射为 `xhigh`。各模型支持的档位有所不同。后面的 `amd` 等声明接管思考映射的适配器会接手转换；`maxtoken`、`sampling` 等普通请求转换器拿到的是已规范化的请求体。在 `/v1/chat/completions` 上，仅配置 `["OpenAI"]` 的供应商处于透传模式，原生 Chat 请求体原样转发。
 
 ### amd
 

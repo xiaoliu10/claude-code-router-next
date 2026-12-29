@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import Server from "../server";
 import { AmdTransformer } from "../transformer/amd.transformer";
+import { MaxTokenTransformer } from "../transformer/maxtoken.transformer";
+import { DefaultThinkingTransformer } from "../transformer/defaultthinking.transformer";
 import type { LLMProvider } from "../types/llm";
 import { OpenAITransformer } from "../transformer/openai.transformer";
 import { getHealthStore } from "../services/provider-health";
@@ -44,6 +46,53 @@ describe("OpenAI Chat reasoning", () => {
     const unified = await chat.transformRequestIn(request, provider);
     expect(unified).toBe(request);
     expect(await amd.transformRequestIn(unified)).toMatchObject({ reasoning_effort: "max" });
+  });
+
+  it("normalizes before a plain body transformer such as maxtoken", async () => {
+    const maxtoken = new MaxTokenTransformer({ max_tokens: 128 });
+    const request = { ...base, max_tokens: 4096, reasoning: { effort: "high" as const } };
+    const provider = {
+      name: "chat", apiKey: "test-key", models: [base.model], baseUrl: "https://example.com/v1/chat/completions",
+      transformer: { use: [chat, maxtoken] },
+    } as LLMProvider;
+    const normalized: any = await chat.transformRequestIn(request, provider);
+    expect(normalized.reasoning_effort).toBe("high");
+    expect(normalized).not.toHaveProperty("reasoning");
+    const final: any = await maxtoken.transformRequestIn(normalized);
+    expect(final.max_tokens).toBe(128);
+    expect(final.reasoning_effort).toBe("high");
+    expect(final).not.toHaveProperty("reasoning");
+  });
+
+  it("tolerates null entries in the use chain", async () => {
+    const request = { ...base, reasoning: { effort: "low" as const } };
+    const provider = {
+      name: "chat", apiKey: "test-key", models: [base.model], baseUrl: "https://example.com/v1/chat/completions",
+      transformer: { use: [null, chat, undefined] },
+    } as any;
+    expect(await chat.transformRequestIn(request, provider)).toEqual({ ...base, reasoning_effort: "low" });
+  });
+
+  it("stays mutually exclusive with a prepended defaultthinking", async () => {
+    const dt = new DefaultThinkingTransformer({ level: "high" });
+    const provider = {
+      name: "chat", apiKey: "test-key", models: [base.model], baseUrl: "https://example.com/v1/chat/completions",
+      transformer: { use: [dt, chat] },
+    } as LLMProvider;
+    // Client intent present: defaultthinking is a no-op, OpenAI maps.
+    const withIntent = { ...base, reasoning: { effort: "low" as const } };
+    const a: any = await dt.transformRequestIn(withIntent, provider);
+    expect(a.reasoning).toEqual({ effort: "low" });
+    expect(await chat.transformRequestIn(a, provider)).toEqual({ ...base, reasoning_effort: "low" });
+    // No client intent: defaultthinking injects the native field, OpenAI is a no-op.
+    const b: any = await dt.transformRequestIn({ ...base }, provider);
+    expect(b.reasoning_effort).toBe("high");
+    expect(await chat.transformRequestIn(b, provider)).toBe(b);
+  });
+
+  it("pins empty-string effort with bare enabled to medium", async () => {
+    const request = { ...base, reasoning: { enabled: true, effort: "" } } as any;
+    expect(await chat.transformRequestIn(request)).toEqual({ ...base, reasoning_effort: "medium" });
   });
 
   it("does not invent a tier for missing or empty intent", async () => {

@@ -8,15 +8,17 @@ type ChatRequest = UnifiedChatRequest & { reasoning_effort?: string };
 export class OpenAITransformer implements Transformer {
   name = "OpenAI";
   endPoint = "/v1/chat/completions";
+  handlesUnifiedReasoning = true;
 
   async transformRequestIn(request: ChatRequest, provider?: LLMProvider): Promise<ChatRequest> {
     if (request.reasoning === undefined || sniffEndpointKind(provider?.baseUrl) !== "chat") return request;
 
     // OpenAI also serves as an endpoint marker in chains such as [OpenAI, amd].
-    // Leave the unified intent intact for a subsequent request adapter.
+    // Defer only to a later adapter that explicitly owns the reasoning mapping;
+    // plain body transformers (maxtoken, sampling, ...) must not swallow it.
     const chain = provider?.transformer;
     const adapters = [...(chain?.use ?? []), ...(chain?.[request.model]?.use ?? [])];
-    const last = adapters.filter(t => t.transformRequestIn).at(-1);
+    const last = adapters.filter(t => t?.handlesUnifiedReasoning).at(-1);
     if (last && last !== this) return request;
 
     const { reasoning, ...chat } = request;

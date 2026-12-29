@@ -176,7 +176,7 @@ Transforms requests to be compatible with Anthropic-style APIs:
 
 ### OpenAI
 
-Use `OpenAI` as the final request transformer for Chat Completions. It maps unified `reasoning` to `reasoning_effort` and removes the nested object. An explicit Chat effort takes precedence. Disabled thinking maps to `none`, a bare enabled switch to `medium`, and CCR's `max` to `xhigh`. Supported tiers vary by model. A subsequent provider-specific request transformer such as `amd` handles its own reasoning format.
+Use `OpenAI` as the final request transformer for Chat Completions. It maps unified `reasoning` to `reasoning_effort` and removes the nested object. An explicit Chat effort takes precedence. Disabled thinking maps to `none`, a bare enabled switch to `medium`, and CCR's `max` to `xhigh`. Supported tiers vary by model. A later reasoning-aware adapter such as `amd` takes over the mapping; other request transformers (e.g. `maxtoken`, `sampling`) receive the already-normalized body. On `/v1/chat/completions` a single-entry `["OpenAI"]` provider stays in passthrough mode, so native Chat bodies are forwarded verbatim.
 
 ### amd
 
