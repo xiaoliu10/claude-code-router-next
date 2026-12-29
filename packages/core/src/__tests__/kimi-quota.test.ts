@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { getQuotaAdapter } from "../services/quota-adapters";
 import type { LLMProvider } from "../types/llm";
 const originalFetch = globalThis.fetch;
@@ -27,4 +27,132 @@ it("does not invent usage when only the limit is known", async () => {
   const result = await query({ limit: "100" });
   expect(result?.limitDaily).toBe(100);
   expect(result?.usedDailyBalance).toBeUndefined();
+});
+
+describe("KimiCodingPlanQuotaAdapter plan windows (5h / 7d / 30d)", () => {
+  const RESET_5H = "2027-01-01T05:00:00.000Z";
+  const RESET_7D = "2027-01-08T00:00:00.000Z";
+  const RESET_30D = "2027-01-28T07:51:58.000Z";
+
+  function mockPayload(payload: unknown) {
+    const spy = vi.fn(async () => new Response(JSON.stringify(payload), { status: 200 }));
+    globalThis.fetch = spy as unknown as typeof fetch;
+    return spy;
+  }
+
+  const legacyPlanPayload = {
+    limits: [{
+      window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" },
+      detail: { limit: "100", used: "31", remaining: "69", resetTime: RESET_5H },
+    }],
+    // Legacy top-level object on 5h+30d plans is NOT a 7-day allowance.
+    usage: { limit: "100", remaining: "100", resetTime: "2027-01-01T06:00:00.000Z" },
+    usages: {
+      limit_5h: { used_ratio: 0.3113, reset_time: RESET_5H },
+      limit_month_total: { used_ratio: 0.0794, reset_time: RESET_30D },
+      limit_month_code: { used_ratio: 0.0812, reset_time: RESET_30D },
+    },
+  };
+
+  it("maps legacy 5h+30d plans without fabricating a 7d window from top-level usage", async () => {
+    mockPayload(legacyPlanPayload);
+    const result = await getQuotaAdapter("https://api.kimi.com/coding/v1")!.queryQuota(provider, 1000);
+    expect(result).toMatchObject({
+      limitDaily: 100,
+      usedDailyBalance: 31,
+      resetTime: RESET_5H,
+      limitMonthly: 100,
+      usedMonthlyBalance: 7.94,
+      resetTimeMonthly: RESET_30D,
+      planWindows: ["5h", "30d"],
+    });
+    expect(result?.totalBalance).toBeUndefined();
+    expect(result?.usedBalance).toBeUndefined();
+    expect(result?.remainingBalance).toBeUndefined();
+    expect(result?.resetTime7d).toBeUndefined();
+  });
+
+  it("falls back to limit_month_code when limit_month_total is absent", async () => {
+    const payload = structuredClone(legacyPlanPayload) as Record<string, any>;
+    delete payload.usages.limit_month_total;
+    mockPayload(payload);
+    const result = await getQuotaAdapter("https://api.kimi.com/coding/v1")!.queryQuota(provider, 1000);
+    expect(result).toMatchObject({ limitMonthly: 100, usedMonthlyBalance: 8.12, planWindows: ["5h", "30d"] });
+    expect(result?.totalBalance).toBeUndefined();
+  });
+
+  it("fills 5h usage from usages.limit_5h ratio when detail usage is omitted and keeps 100% ratio", async () => {
+    const partial = structuredClone(legacyPlanPayload) as Record<string, any>;
+    partial.limits[0].detail = { limit: "100", resetTime: RESET_5H };
+    mockPayload(partial);
+    const r1 = await getQuotaAdapter("https://api.kimi.com/coding/v1")!.queryQuota(provider, 1000);
+    expect(r1).toMatchObject({ limitDaily: 100, usedDailyBalance: 31.13, planWindows: ["5h", "30d"] });
+
+    const full = structuredClone(partial) as Record<string, any>;
+    full.usages.limit_5h = { used_ratio: 1, reset_time: RESET_5H };
+    mockPayload(full);
+    const r2 = await getQuotaAdapter("https://api.kimi.com/coding/v1")!.queryQuota(provider, 1000);
+    expect(r2).toMatchObject({ limitDaily: 100, usedDailyBalance: 100 });
+  });
+
+  it.each(["limit_7d", "limit_week"])("maps new plans with 7d in usages.%s and ignores conflicting legacy usage", async (key) => {
+    const payload = structuredClone(legacyPlanPayload) as Record<string, any>;
+    delete payload.usages.limit_month_total;
+    delete payload.usages.limit_month_code;
+    payload.usages[key] = { used_ratio: 0.42, reset_time: RESET_7D };
+    payload.usage = { limit: "100", remaining: "100", used: "0", resetTime: RESET_7D };
+    mockPayload(payload);
+    const result = await getQuotaAdapter("https://api.kimi.com/coding/v1")!.queryQuota(provider, 1000);
+    expect(result).toMatchObject({
+      totalBalance: 100,
+      usedBalance: 42,
+      resetTime7d: RESET_7D,
+      planWindows: ["5h", "7d"],
+    });
+    expect(result?.limitMonthly).toBeUndefined();
+    expect(result?.usedMonthlyBalance).toBeUndefined();
+  });
+
+  it("matches windows by duration regardless of limits[] order and keeps real 30d alongside 7d", async () => {
+    mockPayload({
+      limits: [
+        { window: { duration: 10080, timeUnit: "TIME_UNIT_MINUTE" }, detail: { limit: "1000", used: "250", resetTime: RESET_7D } },
+        { window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" }, detail: { limit: "100", used: "10", resetTime: RESET_5H } },
+      ],
+      usages: { limit_month_total: { used_ratio: 0.05, reset_time: RESET_30D } },
+    });
+    const result = await getQuotaAdapter("https://api.kimi.com/coding/v1")!.queryQuota(provider, 1000);
+    expect(result).toMatchObject({
+      limitDaily: 100, usedDailyBalance: 10, resetTime: RESET_5H,
+      totalBalance: 1000, usedBalance: 250, resetTime7d: RESET_7D,
+      limitMonthly: 100, usedMonthlyBalance: 5, resetTimeMonthly: RESET_30D,
+      planWindows: ["5h", "7d", "30d"],
+    });
+  });
+
+  it("keeps legacy responses without usages unchanged and exposes their windows", async () => {
+    mockPayload({
+      limits: [{ window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" }, detail: { limit: "100", remaining: "80", resetTime: RESET_5H } }],
+      usage: { limit: "500", used: "50", resetTime: RESET_7D },
+    });
+    const result = await getQuotaAdapter("https://api.kimi.com/coding/v1")!.queryQuota(provider, 1000);
+    expect(result).toMatchObject({
+      limitDaily: 100, usedDailyBalance: 20,
+      totalBalance: 500, usedBalance: 50, resetTime7d: RESET_7D,
+      planWindows: ["5h", "7d"],
+    });
+  });
+
+  it("requests identity encoding and tolerates malformed reset timestamps", async () => {
+    const spy = mockPayload({
+      ...legacyPlanPayload,
+      limits: [{ window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" }, detail: { limit: "100", used: "20", resetTime: "not-a-date" } }],
+    });
+    const result = await getQuotaAdapter("https://api.kimi.com/coding/v1")!.queryQuota(provider, 1000, "http://127.0.0.1:7897");
+    const init = (spy.mock.calls[0] as unknown[])[1] as RequestInit;
+    expect((init.headers as Record<string, string>)["Accept-Encoding"]).toBe("identity");
+    expect(result?.limitDaily).toBe(100);
+    expect(result?.usedDailyBalance).toBe(20);
+    expect(result?.planWindows).toEqual(["5h", "30d"]);
+  });
 });

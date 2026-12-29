@@ -514,8 +514,9 @@ export function ProviderList({ providers, providerIds, healthStates, quotaUsages
                 </div>
               )}
               
-              {quota && !quota.stepPlan && (quota.used5h > 0 || quota.used7d > 0 || (quota.used30d ?? 0) > 0 || quota.limit5h !== undefined || quota.limit7d !== undefined || quota.limit30d !== undefined || quota.keyBudget !== undefined) && (
+              {quota && !quota.stepPlan && (quota.used5h > 0 || quota.used7d > 0 || (quota.used30d ?? 0) > 0 || quota.limit5h !== undefined || quota.limit7d !== undefined || quota.limit30d !== undefined || quota.keyBudget !== undefined || (quota.planWindows?.length ?? 0) > 0) && (
                 <div className="space-y-2 py-1 max-w-md">
+                  {(!Array.isArray(quota.planWindows) || quota.planWindows.includes('5h')) && (
                   <QuotaProgressBar
                     label={quota.type5h === 'balance' ? t("providers.quota_balance") : t("providers.quota_5h")}
                     used={quota.used5h}
@@ -525,6 +526,8 @@ export function ProviderList({ providers, providerIds, healthStates, quotaUsages
                     currency={quota.currency}
                     t={t}
                   />
+                  )}
+                  {(!Array.isArray(quota.planWindows) || quota.planWindows.includes('7d')) && (
                   <QuotaProgressBar
                     label={quota.type7d === 'balance' ? t("providers.quota_balance") : t("providers.quota_7d")}
                     used={quota.used7d}
@@ -534,7 +537,8 @@ export function ProviderList({ providers, providerIds, healthStates, quotaUsages
                     currency={quota.currency}
                     t={t}
                   />
-                  {(quota.used30d !== undefined || quota.limit30d !== undefined) && (
+                  )}
+                  {(!Array.isArray(quota.planWindows) || quota.planWindows.includes('30d')) && (quota.used30d !== undefined || quota.limit30d !== undefined) && (
                     <QuotaProgressBar
                       label={quota.type30d === 'balance' ? t("providers.quota_balance") : t("providers.quota_30d")}
                       used={quota.used30d ?? 0}

@@ -18,6 +18,10 @@ export interface ProviderQuotaResult {
   usedMonthlyBalance?: number;
   /** ISO timestamp at which the monthly window resets. */
   resetTimeMonthly?: string;
+  /** Upstream plan windows actually reported by this probe (e.g. Kimi legacy
+   *  5h + 30d plans report no 7d window). When present, admin/UI/tray surfaces
+   *  show only these slots instead of rendering undeclared windows. */
+  planWindows?: Array<"5h" | "7d" | "30d">;
   /** Precise key-level budget when the quota backend exposes one (LiteLLM
    *  GET /key/info). `limit` is the enforced cap; `used`/`duration`/`resetAt`/
    *  `currency` refine the window when the backend reports them. This is the
@@ -890,6 +894,115 @@ class XfyunCodingPlanQuotaAdapter extends BaseQuotaAdapter {
   }
 }
 
+const KIMI_HOUR_MS = 3_600_000;
+const KIMI_DAY_MS = 86_400_000;
+const KIMI_FIVE_HOUR_MS = 5 * KIMI_HOUR_MS;
+const KIMI_WEEK_MS = 7 * KIMI_DAY_MS;
+const KIMI_MONTH_MS = 30 * KIMI_DAY_MS;
+const KIMI_WEEKLY_USAGE_KEYS = ["limit_7d", "limit_week", "limit_weekly", "limit_1w"] as const;
+const KIMI_MONTHLY_USAGE_KEYS = [
+  "limit_month_total",
+  "limit_month",
+  "limit_monthly",
+  "limit_30d",
+  "limit_month_code",
+] as const;
+
+function kimiWindowDurationMs(window: unknown): number | undefined {
+  if (!window || typeof window !== "object") return undefined;
+  const w = window as Record<string, unknown>;
+  const duration = parseOptionalNumber(w.duration);
+  if (duration === undefined || duration <= 0 || typeof w.timeUnit !== "string") {
+    return undefined;
+  }
+  const unit = w.timeUnit.toUpperCase();
+  if (unit.includes("MINUTE")) return duration * 60_000;
+  if (unit.includes("HOUR")) return duration * KIMI_HOUR_MS;
+  if (unit.includes("DAY")) return duration * KIMI_DAY_MS;
+  if (unit.includes("WEEK")) return duration * KIMI_WEEK_MS;
+  if (unit.includes("SECOND")) return duration * 1_000;
+  return undefined;
+}
+
+function kimiDetailForDuration(limits: unknown[], targetMs: number, allowFirstFallback = false): any {
+  const entries = Array.isArray(limits) ? limits : [];
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object") continue;
+    const e = entry as Record<string, unknown>;
+    const ms = kimiWindowDurationMs(e.window);
+    if (ms !== undefined && Math.abs(ms - targetMs) <= 60_000 && e.detail && typeof e.detail === "object") {
+      return e.detail;
+    }
+  }
+  if (allowFirstFallback && entries[0] && typeof entries[0] === "object") {
+    const first = entries[0] as Record<string, unknown>;
+    const firstMs = kimiWindowDurationMs(first.window);
+    // Preserve legacy limits[0] handling, but never label an entry that
+    // explicitly declares a non-5h duration as the 5-hour window.
+    if (first.detail && typeof first.detail === "object" &&
+        (firstMs === undefined || Math.abs(firstMs - KIMI_FIVE_HOUR_MS) <= 60_000)) {
+      return first.detail;
+    }
+  }
+  return undefined;
+}
+
+function kimiUsageEntry(usages: unknown, keys: readonly string[]): any {
+  if (!usages || typeof usages !== "object" || Array.isArray(usages)) return undefined;
+  const map = usages as Record<string, unknown>;
+  for (const key of keys) {
+    const value = map[key];
+    if (value && typeof value === "object" && !Array.isArray(value)) return value;
+  }
+  return undefined;
+}
+
+/**
+ * Resolve one Kimi rate-limit window on a single coherent (limit, used) scale.
+ * Prefer exact limits[].detail counts when both sides are known; otherwise use
+ * the usages entry (exact pair or used_ratio on a 0–100 scale). Never mix a raw
+ * detail limit with a percentage usage figure.
+ */
+function resolveKimiWindow(
+  detail: any,
+  usageEntry: any
+): { limit?: number; used?: number; reset?: string } {
+  const d = detail && typeof detail === "object" ? detail : {};
+  const dLimit = parseOptionalNumber(d.limit);
+  const dUsed = parseOptionalNumber(d.used);
+  const dRemaining = parseOptionalNumber(d.remaining);
+  const dUsedResolved =
+    dUsed !== undefined
+      ? dUsed
+      : dLimit !== undefined && dRemaining !== undefined
+        ? Math.max(0, dLimit - dRemaining)
+        : undefined;
+
+  const u = usageEntry && typeof usageEntry === "object" ? usageEntry : {};
+  const uLimit = parseOptionalNumber(u.limit);
+  const uUsed = parseOptionalNumber(u.used);
+  const uRemaining = parseOptionalNumber(u.remaining);
+  let uPair: { limit: number; used: number } | undefined;
+  if (uLimit !== undefined && uLimit > 0) {
+    if (uUsed !== undefined) uPair = { limit: uLimit, used: uUsed };
+    else if (uRemaining !== undefined) uPair = { limit: uLimit, used: Math.max(0, uLimit - uRemaining) };
+  }
+  if (!uPair) {
+    const ratio = parseOptionalNumber(u.used_ratio);
+    if (ratio !== undefined) uPair = { limit: 100, used: fractionToPercent(ratio) };
+  }
+
+  const pair =
+    dLimit !== undefined && dUsedResolved !== undefined
+      ? { limit: dLimit, used: dUsedResolved }
+      : uPair;
+
+  const limit = pair ? pair.limit : dLimit !== undefined ? dLimit : uLimit;
+  const used = pair ? pair.used : undefined;
+  const reset = tryParseDate(d.resetTime) ?? tryParseDate(u.reset_time);
+  return { limit, used, reset };
+}
+
 class KimiCodingPlanQuotaAdapter extends BaseQuotaAdapter {
   async queryQuota(
     provider: LLMProvider,
@@ -897,80 +1010,87 @@ class KimiCodingPlanQuotaAdapter extends BaseQuotaAdapter {
     proxyUrl?: string
   ): Promise<ProviderQuotaResult | null> {
     const authToken = provider.quotaToken || provider.apiKey;
-    if (!authToken) return null;
-
-    const fetchOptions: RequestInit & { dispatcher?: unknown } = {
-      method: "GET",
-      headers: {
-        Accept: "application/json",
-        "Accept-Encoding": "identity",
-        Authorization: `Bearer ${authToken.trim()}`,
-      },
-      signal: AbortSignal.timeout(timeoutMs),
-    };
+    if (!authToken || !authToken.trim()) return null;
 
     try {
-      if (proxyUrl) {
-        fetchOptions.dispatcher = getProxyDispatcher(proxyUrl);
-      }
-      const response = await fetch(
+      // Base fetchJson sends Accept-Encoding: identity (ProxyAgent responses are
+      // not transparently gunzipped) and reuses the shared proxy dispatcher.
+      const payload = await this.fetchJson(
         "https://api.kimi.com/coding/v1/usages",
-        fetchOptions
+        provider,
+        timeoutMs,
+        proxyUrl,
+        authToken.trim()
       );
-      if (!response.ok) return null;
+      if (!payload || typeof payload !== "object") return null;
 
-      const payload = await response.json();
       const result: ProviderQuotaResult = {};
+      const limits = Array.isArray(payload.limits) ? payload.limits : [];
+      const usages = payload.usages;
+      const monthlyUsage = kimiUsageEntry(usages, KIMI_MONTHLY_USAGE_KEYS);
+      const weeklyUsage = kimiUsageEntry(usages, KIMI_WEEKLY_USAGE_KEYS);
 
-      // 5-hour window limit
-      const limits = Array.isArray(payload?.limits) ? payload.limits : [];
-      if (limits.length > 0 && limits[0]?.detail) {
-        const detail = limits[0].detail;
-        const limit = parseOptionalNumber(detail.limit);
-        const remaining = parseOptionalNumber(detail.remaining);
-        const used = parseOptionalNumber(detail.used);
-        const resetTime = detail.resetTime;
+      // 5-hour window: exact limits detail preferred, usages.limit_5h fills gaps.
+      const w5h = resolveKimiWindow(
+        kimiDetailForDuration(limits, KIMI_FIVE_HOUR_MS, true),
+        kimiUsageEntry(usages, ["limit_5h"])
+      );
+      if (w5h.limit !== undefined) result.limitDaily = w5h.limit;
+      if (w5h.used !== undefined) result.usedDailyBalance = w5h.used;
+      if (w5h.reset) result.resetTime = w5h.reset;
 
-        // Kimi may omit remaining for exhausted windows and provide used instead.
-        // Prefer explicit usage, as for the weekly window, and retain a known
-        // limit without inventing usage when both usage fields are absent.
-        if (limit !== undefined) {
-          result.limitDaily = limit;
-          if (used !== undefined) {
-            result.usedDailyBalance = used;
-          } else if (remaining !== undefined) {
-            result.usedDailyBalance = Math.max(0, limit - remaining);
-          }
+      // Weekly (7d) window. Only fall back to legacy top-level usage when the
+      // payload does not report a monthly plan window: legacy 5h+30d plans also
+      // carry a top-level usage object that is NOT a 7-day allowance (treating
+      // it as 7d fabricates a weekly cap the plan does not have).
+      const detail7d = kimiDetailForDuration(limits, KIMI_WEEK_MS);
+      if (detail7d !== undefined || weeklyUsage !== undefined) {
+        const w7d = resolveKimiWindow(detail7d, weeklyUsage);
+        if (w7d.limit !== undefined) result.totalBalance = w7d.limit;
+        if (w7d.used !== undefined) result.usedBalance = w7d.used;
+        if (w7d.reset) {
+          result.resetTime7d = w7d.reset;
+          if (!result.resetTime) result.resetTime = w7d.reset;
         }
-        if (resetTime) {
-          result.resetTime = new Date(resetTime).toISOString();
+      } else if (monthlyUsage === undefined) {
+        const usage = payload.usage;
+        if (usage && typeof usage === "object") {
+          const limit = parseOptionalNumber(usage.limit);
+          const remaining = parseOptionalNumber(usage.remaining);
+          const used = parseOptionalNumber(usage.used);
+          const reset = tryParseDate(usage.resetTime);
+
+          if (limit !== undefined) {
+            result.totalBalance = limit;
+            if (used !== undefined) {
+              result.usedBalance = used;
+            } else if (remaining !== undefined) {
+              result.usedBalance = Math.max(0, limit - remaining);
+              result.remainingBalance = remaining;
+            }
+          }
+          if (reset) {
+            result.resetTime7d = reset;
+            if (!result.resetTime) result.resetTime = reset;
+          }
         }
       }
 
-      // Weekly limit — Kimi API returns `used` (not `remaining`) for the 7d window
-      const usage = payload?.usage;
-      if (usage) {
-        const limit = parseOptionalNumber(usage.limit);
-        const remaining = parseOptionalNumber(usage.remaining);
-        const used = parseOptionalNumber(usage.used);
-        const resetTime = usage.resetTime;
-
-        if (limit !== undefined) {
-          result.totalBalance = limit;
-          if (used !== undefined) {
-            result.usedBalance = used;
-          } else if (remaining !== undefined) {
-            result.usedBalance = Math.max(0, limit - remaining);
-            result.remainingBalance = remaining;
-          }
-        }
-        if (resetTime) {
-          result.resetTime7d = new Date(resetTime).toISOString();
-          if (!result.resetTime) {
-            result.resetTime = result.resetTime7d;
-          }
-        }
+      // Monthly (30d) window: prefer overall monthly total over the code-only
+      // sub-window. Keep its reset in resetTimeMonthly (never resetTime, which
+      // feeds the 5h/7d staleness checks).
+      const w30d = resolveKimiWindow(kimiDetailForDuration(limits, KIMI_MONTH_MS), monthlyUsage);
+      if (w30d.limit !== undefined) result.limitMonthly = w30d.limit;
+      if (w30d.used !== undefined) result.usedMonthlyBalance = w30d.used;
+      if (w30d.reset && (result.limitMonthly !== undefined || result.usedMonthlyBalance !== undefined)) {
+        result.resetTimeMonthly = w30d.reset;
       }
+
+      const planWindows: Array<"5h" | "7d" | "30d"> = [];
+      if (result.limitDaily !== undefined || result.usedDailyBalance !== undefined) planWindows.push("5h");
+      if (result.totalBalance !== undefined || result.usedBalance !== undefined) planWindows.push("7d");
+      if (result.limitMonthly !== undefined || result.usedMonthlyBalance !== undefined) planWindows.push("30d");
+      if (planWindows.length > 0) result.planWindows = planWindows;
 
       return this.hasQuotaData(result) ? result : null;
     } catch {

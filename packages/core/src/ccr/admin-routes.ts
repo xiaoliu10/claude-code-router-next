@@ -136,7 +136,11 @@ interface ProviderQuotaUsage {
    *  field — never folded into the 5h/7d/30d slots — so the UI can present it
    *  as a key budget window instead of a generic balance or local token use. */
   keyBudget?: KeyBudgetUsage;
+  /** Upstream-declared windows actually present on this plan; when set, undeclared
+   *  5h/7d/30d slots must not be displayed. */
+  planWindows?: Array<'5h' | '7d' | '30d'>;
 }
+
 
 /** Shape of ProviderQuotaResult.keyBudget emitted by quota adapters. The
  *  route validates and re-projects it; currency is passed through verbatim
@@ -1258,6 +1262,36 @@ export async function registerAdminRoutes(server: any, config: any): Promise<any
 
         if (typeof stored.resetTime7d === 'string' && !storeReset7dExpired) {
           quota.reset7d = stored.resetTime7d;
+        }
+
+        // Upstream-declared plan windows: drop undeclared slots so local token
+        // counts, configured local limits or header merges never masquerade as
+        // plan allowances (e.g. a 5h+30d Kimi plan must not show a 7d row).
+        if (Array.isArray(stored.planWindows)) {
+          const declared = Array.from(new Set(
+            stored.planWindows.filter((w): w is '5h' | '7d' | '30d' =>
+              w === '5h' || w === '7d' || w === '30d'
+            )
+          ));
+          quota.planWindows = declared;
+          if (!declared.includes('5h')) {
+            quota.used5h = 0;
+            quota.limit5h = undefined;
+            quota.reset5h = undefined;
+            quota.type5h = undefined;
+          }
+          if (!declared.includes('7d')) {
+            quota.used7d = 0;
+            quota.limit7d = undefined;
+            quota.reset7d = undefined;
+            quota.type7d = undefined;
+          }
+          if (!declared.includes('30d')) {
+            quota.used30d = undefined;
+            quota.limit30d = undefined;
+            quota.reset30d = undefined;
+            quota.type30d = undefined;
+          }
         }
       }
 

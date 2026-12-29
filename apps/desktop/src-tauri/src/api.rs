@@ -612,8 +612,14 @@ fn quota_lines(response: &Value, current_default: Option<&str>) -> Result<Vec<St
             .and_then(Value::as_f64)
             .filter(|n| n.is_finite() && *n >= 0.0)
     };
+    let plan_windows = quota.get("planWindows").and_then(Value::as_array);
     let mut lines = Vec::new();
     for window in ["5h", "7d", "30d"] {
+        if let Some(list) = plan_windows {
+            if !list.iter().any(|w| w.as_str() == Some(window)) {
+                continue;
+            }
+        }
         let (Some(used), Some(limit)) = (
             number(&format!("used{window}")),
             number(&format!("limit{window}")),
@@ -1160,6 +1166,30 @@ mod tests {
         );
         assert_eq!(lines(json!({"state":"partial","family":"token","creditBuckets":[{"type":"topup","total":"12345678901234567890","remaining":"1.2300","expiresAt":1000}]})), ["Step Plan · partial", "topup Credit · 1.2300 / 12345678901234567890 remaining · used — · expires 1970-01-01T00:00:01Z"]);
     }
+    #[test]
+    fn tray_lines_respect_plan_windows() {
+        let legacy = json!({"quotas":[{
+            "provider":"kimi","used5h":31,"limit5h":100,"type5h":"rateLimit",
+            "used7d":50,"limit7d":100,"type7d":"rateLimit",
+            "used30d":8,"limit30d":100,"type30d":"rateLimit",
+            "planWindows":["5h","30d"]
+        }]});
+        assert_eq!(
+            quota_lines(&legacy, Some("kimi,m")).unwrap(),
+            ["5h 31/100 (31.0%)", "30d 8/100 (8.0%)"]
+        );
+        let new_plan = json!({"quotas":[{
+            "provider":"kimi","used5h":12,"limit5h":100,"type5h":"rateLimit",
+            "used7d":40,"limit7d":100,"type7d":"rateLimit",
+            "used30d":8,"limit30d":100,"type30d":"rateLimit",
+            "planWindows":["5h","7d"]
+        }]});
+        assert_eq!(
+            quota_lines(&new_plan, Some("kimi,m")).unwrap(),
+            ["5h 12/100 (12.0%)", "7d 40/100 (40.0%)"]
+        );
+    }
+
     #[test]
     fn monthly_only_quota_is_shown_in_tray() {
         let response = json!({"quotas":[{"provider":"volcengine","used30d":75,"limit30d":300}]});

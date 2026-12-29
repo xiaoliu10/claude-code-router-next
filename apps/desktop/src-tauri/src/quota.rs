@@ -792,6 +792,13 @@ fn project_aggregate_windows(
         .into_iter()
         .enumerate()
         .filter_map(|(index, slot)| {
+            // When the upstream adapter declares the plan's real windows (e.g.
+            // Kimi legacy 5h+30d without 7d), never render undeclared slots.
+            if let Some(plan_windows) = value.get("planWindows").and_then(Value::as_array) {
+                if !plan_windows.iter().any(|w| w.as_str() == Some(slot)) {
+                    return None;
+                }
+            }
             let kind = value[format!("type{slot}")].as_str();
             let period = ["5 小时", "7 天", "30 天"][index];
             let cny_balance = kind == Some("balance") && value["currency"] == "CNY";
@@ -1692,6 +1699,37 @@ mod tests {
             [false; 3]
         )
         .is_empty());
+    }
+
+    #[test]
+    fn plan_windows_filter_undeclared_slots_for_legacy_and_new_plans() {
+        let future = "2100-01-01T00:00:00Z";
+        let legacy = json!({
+            "used5h": 31, "limit5h": 100, "type5h": "rateLimit", "reset5h": future,
+            "used7d": 12345, "limit7d": 100, "type7d": "rateLimit", "reset7d": future,
+            "used30d": 7.94, "limit30d": 100, "type30d": "rateLimit", "reset30d": future,
+            "planWindows": ["5h", "30d"]
+        });
+        let ws = aggregate_windows(&legacy, [false; 3]);
+        let labels: Vec<&str> = ws.iter().map(|w| w.label.as_str()).collect();
+        assert_eq!(labels, ["5 小时", "30 天"]);
+
+        let new_plan = json!({
+            "used5h": 12, "limit5h": 100, "type5h": "rateLimit", "reset5h": future,
+            "used7d": 40, "limit7d": 100, "type7d": "rateLimit", "reset7d": future,
+            "used30d": 9, "limit30d": 100, "type30d": "rateLimit", "reset30d": future,
+            "planWindows": ["5h", "7d"]
+        });
+        let labels: Vec<String> = aggregate_windows(&new_plan, [false; 3])
+            .into_iter().map(|w| w.label).collect();
+        assert_eq!(labels, ["5 小时", "7 天"]);
+
+        // Without planWindows, all reported slots keep rendering.
+        let untyped = json!({
+            "used5h": 12, "limit5h": 100, "type5h": "rateLimit", "reset5h": future,
+            "used7d": 40, "limit7d": 100, "type7d": "rateLimit", "reset7d": future
+        });
+        assert_eq!(aggregate_windows(&untyped, [false; 3]).len(), 2);
     }
 
     #[test]
