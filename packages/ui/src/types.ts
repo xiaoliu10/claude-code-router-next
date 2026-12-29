@@ -421,6 +421,9 @@ export interface ProviderQuotaUsage {
   limit30d?: number;
   reset30d?: string;
   type30d?: 'rateLimit' | 'balance';
+  /** Upstream-declared plan windows present on this subscription. When set,
+   *  slots not listed here are not rendered (e.g. legacy Kimi has 5h+30d, no 7d). */
+  planWindows?: Array<'5h' | '7d' | '30d'>;
   /** Currency for balance display (e.g. "CNY", "USD") */
   currency?: string;
   /** Key-scoped budget (e.g. a LiteLLM key's 30-day cap), kept separate from

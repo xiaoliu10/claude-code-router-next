@@ -38,6 +38,7 @@ import { getActiveProbeService, startActiveProbe, stopActiveProbe, resetActivePr
 import { initProviderHealthPersistence } from "./services/provider-health";
 import { initRateLimitPersistence } from "./services/rate-limit";
 import { initQuotaStorePersistence } from "./services/quota-store";
+import { isKimiQuotaHost } from "./services/quota-adapters";
 import { closeProxyDispatchers, resolveProviderProxyUrl } from "./services/proxy";
 import { applyClientAdapter } from "./clients/adapters";
 import { normalizeResponsesBody } from "./api/routes";
@@ -395,7 +396,11 @@ class Server {
         initRateLimitPersistence();
       } catch {}
       try {
-        initQuotaStorePersistence();
+        initQuotaStorePersistence((providerName) => {
+          const hit = this.providerService?.getProviders?.().find((p: any) => p?.name === providerName);
+          const url = typeof hit?.baseUrl === "string" ? hit.baseUrl : undefined;
+          return isKimiQuotaHost(url) ? ("kimi" as const) : undefined;
+        });
       } catch {}
       try {
         initProviderHealthPersistence();
