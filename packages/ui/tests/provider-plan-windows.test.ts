@@ -82,3 +82,14 @@ test("providers without planWindows keep legacy 5h/7d rendering", async () => {
   assert.match(html, /5-hour[\s\S]*10\.0%[\s\S]*7-day[\s\S]*20\.0%/);
   assert.doesNotMatch(html, /30-day/);
 });
+
+test("declared slot without a usable pair is hidden like the desktop popup (expired 5h)", async () => {
+  const html = await renderRows([{
+    provider: "kimi",
+    used5h: 0, limit5h: undefined, // atomically cleared: reset passed, no fresh pair
+    used30d: 10, limit30d: 100,
+    planWindows: ["5h", "30d"],
+  }]);
+  assert.match(html, /30-day/);
+  assert.doesNotMatch(html, /5-hour|--/);
+});

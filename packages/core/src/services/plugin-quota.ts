@@ -78,7 +78,8 @@ export async function pollPluginQuota(
     try {
       const figures = await runtime.fetchQuota!(provider);
       if (figures) {
-        storeQuotaResult(providerName, figures);
+        const baseUrl = typeof provider.baseUrl === "string" ? provider.baseUrl : undefined;
+        storeQuotaResult(providerName, figures, baseUrl);
       }
     } catch {
       // A failing quota endpoint must never break the quota route or the

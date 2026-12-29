@@ -10,6 +10,7 @@ import { calculateTokenCount } from "../utils/router";
 import { TokenizerService } from "../services/tokenizer";
 import { getAllRateLimitInfo, initRateLimitPersistence } from "../services/rate-limit";
 import { getAllQuotaResults, initQuotaStorePersistence } from "../services/quota-store";
+import { isKimiQuotaHost, type ProviderQuotaResult } from "../services/quota-adapters";
 import { pollPluginQuota, PLUGIN_QUOTA_INLINE_BUDGET_MS } from "../services/plugin-quota";
 import { StepPlanQuotaCache, type StepPlanQuota } from "../services/step-plan-quota";
 import { isQuotaWindowExpired } from "../services/rate-limit";
@@ -169,6 +170,42 @@ function logProjectTakeoverSyncFailures(
     "Client configuration changed but some project takeovers failed to sync"
   );
   return false;
+}
+
+/**
+ * Atomic per-slot projection source for upstream-declared plan windows
+ * (stored.planWindows, e.g. Kimi legacy 5h+30d). A slot publishes ONLY when
+ * the stored sample carries a coherent (limit > 0, used) pair that is not past
+ * its reset — no cross-source mixing, no fabricated 0% rows, no stale rows.
+ */
+function planWindowSlotPair(
+  stored: ProviderQuotaResult,
+  slot: '5h' | '7d' | '30d'
+): { limit: number; used: number; reset?: string } | null {
+  const expired = (iso: string | undefined): boolean =>
+    typeof iso === 'string' && Number.isFinite(Date.parse(iso)) &&
+    Date.parse(iso) <= Date.now();
+
+  const limit = slot === '5h'
+    ? stored.limitDaily
+    : slot === '7d'
+      ? stored.totalBalance
+      : stored.limitMonthly;
+  const used = slot === '5h'
+    ? stored.usedDailyBalance
+    : slot === '7d'
+      ? stored.usedBalance
+      : stored.usedMonthlyBalance;
+  if (typeof limit !== 'number' || !(limit > 0) || typeof used !== 'number') {
+    return null;
+  }
+  const reset = slot === '5h'
+    ? stored.resetTime
+    : slot === '7d'
+      ? stored.resetTime7d
+      : stored.resetTimeMonthly;
+  if (expired(reset)) return null;
+  return { limit, used, reset };
 }
 
 /**
@@ -1264,9 +1301,15 @@ export async function registerAdminRoutes(server: any, config: any): Promise<any
           quota.reset7d = stored.resetTime7d;
         }
 
-        // Upstream-declared plan windows: drop undeclared slots so local token
-        // counts, configured local limits or header merges never masquerade as
-        // plan allowances (e.g. a 5h+30d Kimi plan must not show a 7d row).
+        // Upstream-declared plan windows (e.g. Kimi legacy 5h+30d without 7d):
+        // each declared slot is projected ATOMICALLY from this stored sample —
+        // a slot publishes figures exclusively when the sample carries a
+        // coherent (limit > 0, used) pair that is not past its reset. This
+        // removes cross-source mixing (a header x-ratelimit on one scale with
+        // an upstream limit on another), fabricated 0% rows when the upstream
+        // omits usage, and stale rows after a window reset. Undeclared slots
+        // are cleared so local token counts or local config limits can never
+        // masquerade as plan allowances.
         if (Array.isArray(stored.planWindows)) {
           const declared = Array.from(new Set(
             stored.planWindows.filter((w): w is '5h' | '7d' | '30d' =>
@@ -1274,23 +1317,54 @@ export async function registerAdminRoutes(server: any, config: any): Promise<any
             )
           ));
           quota.planWindows = declared;
-          if (!declared.includes('5h')) {
-            quota.used5h = 0;
-            quota.limit5h = undefined;
-            quota.reset5h = undefined;
-            quota.type5h = undefined;
-          }
-          if (!declared.includes('7d')) {
-            quota.used7d = 0;
-            quota.limit7d = undefined;
-            quota.reset7d = undefined;
-            quota.type7d = undefined;
-          }
-          if (!declared.includes('30d')) {
-            quota.used30d = undefined;
-            quota.limit30d = undefined;
-            quota.reset30d = undefined;
-            quota.type30d = undefined;
+
+          const clear = (slot: '5h' | '7d' | '30d') => {
+            if (slot === '5h') {
+              quota.used5h = 0;
+              quota.limit5h = undefined;
+              quota.reset5h = undefined;
+              quota.type5h = undefined;
+            } else if (slot === '7d') {
+              quota.used7d = 0;
+              quota.limit7d = undefined;
+              quota.reset7d = undefined;
+              quota.type7d = undefined;
+            } else {
+              quota.used30d = undefined;
+              quota.limit30d = undefined;
+              quota.reset30d = undefined;
+              quota.type30d = undefined;
+            }
+          };
+          const project = (slot: '5h' | '7d' | '30d') => {
+            const pair = planWindowSlotPair(stored, slot);
+            if (!pair) {
+              // Declared but no usable sample for this slot right now
+              // (missing figures or expired reset) — publish nothing rather
+              // than a fabricated 0% or a cross-source mix.
+              clear(slot);
+              return;
+            }
+            if (slot === '5h') {
+              quota.used5h = pair.used;
+              quota.limit5h = pair.limit;
+              quota.reset5h = pair.reset;
+              quota.type5h = 'rateLimit';
+            } else if (slot === '7d') {
+              quota.used7d = pair.used;
+              quota.limit7d = pair.limit;
+              quota.reset7d = pair.reset;
+              quota.type7d = 'rateLimit';
+            } else {
+              quota.used30d = pair.used;
+              quota.limit30d = pair.limit;
+              quota.reset30d = pair.reset;
+              quota.type30d = 'rateLimit';
+            }
+          };
+          for (const slot of ['5h', '7d', '30d'] as const) {
+            if (declared.includes(slot)) project(slot);
+            else clear(slot);
           }
         }
       }

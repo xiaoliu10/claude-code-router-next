@@ -514,9 +514,13 @@ export function ProviderList({ providers, providerIds, healthStates, quotaUsages
                 </div>
               )}
               
-              {quota && !quota.stepPlan && (quota.used5h > 0 || quota.used7d > 0 || (quota.used30d ?? 0) > 0 || quota.limit5h !== undefined || quota.limit7d !== undefined || quota.limit30d !== undefined || quota.keyBudget !== undefined || (quota.planWindows?.length ?? 0) > 0) && (
+              {quota && !quota.stepPlan && (quota.used5h > 0 || quota.used7d > 0 || (quota.used30d ?? 0) > 0 || quota.limit5h !== undefined || quota.limit7d !== undefined || quota.limit30d !== undefined || quota.keyBudget !== undefined) && (
                 <div className="space-y-2 py-1 max-w-md">
-                  {(!Array.isArray(quota.planWindows) || quota.planWindows.includes('5h')) && (
+                  {/* planWindows rows publish each slot atomically (limit+used
+                      pair, not expired): a declared slot without a usable pair
+                      is hidden here, matching the desktop popup/tray which
+                      skip slots without figures. Legacy rows are unchanged. */}
+                  {(!Array.isArray(quota.planWindows) || (quota.planWindows.includes('5h') && quota.limit5h !== undefined)) && (
                   <QuotaProgressBar
                     label={quota.type5h === 'balance' ? t("providers.quota_balance") : t("providers.quota_5h")}
                     used={quota.used5h}
@@ -527,7 +531,7 @@ export function ProviderList({ providers, providerIds, healthStates, quotaUsages
                     t={t}
                   />
                   )}
-                  {(!Array.isArray(quota.planWindows) || quota.planWindows.includes('7d')) && (
+                  {(!Array.isArray(quota.planWindows) || (quota.planWindows.includes('7d') && quota.limit7d !== undefined)) && (
                   <QuotaProgressBar
                     label={quota.type7d === 'balance' ? t("providers.quota_balance") : t("providers.quota_7d")}
                     used={quota.used7d}
@@ -538,7 +542,9 @@ export function ProviderList({ providers, providerIds, healthStates, quotaUsages
                     t={t}
                   />
                   )}
-                  {(!Array.isArray(quota.planWindows) || quota.planWindows.includes('30d')) && (quota.used30d !== undefined || quota.limit30d !== undefined) && (
+                  {(!Array.isArray(quota.planWindows)
+                    ? (quota.used30d !== undefined || quota.limit30d !== undefined)
+                    : (quota.planWindows.includes('30d') && quota.limit30d !== undefined)) && (
                     <QuotaProgressBar
                       label={quota.type30d === 'balance' ? t("providers.quota_balance") : t("providers.quota_30d")}
                       used={quota.used30d ?? 0}

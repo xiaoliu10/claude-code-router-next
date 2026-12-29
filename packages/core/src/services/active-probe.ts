@@ -5,7 +5,7 @@
 
 import { getHealthStore } from './provider-health';
 import { captureRateLimitHeaders } from './rate-limit';
-import { getQuotaAdapter } from './quota-adapters';
+import { getQuotaAdapter, getQuotaWindowExhaustion } from './quota-adapters';
 import { storeQuotaResult } from './quota-store';
 import { pollPluginQuota } from './plugin-quota';
 import type { ConfigProvider, LLMProvider } from '../types/llm';
@@ -629,21 +629,17 @@ export class ActiveProbeService {
             .queryQuota(quotaProvider, this.config.probeTimeoutMs, proxyUrl)
             .then(result => {
               if (result) {
-                storeQuotaResult(provider.name, result);
+                storeQuotaResult(provider.name, result, provider.baseUrl);
                 this.logger?.debug?.(`Stored quota probe result for ${provider.name}`);
 
-                // Check if quota is exhausted and mark as unhealthy
-                const is5hExhausted = result.limitDaily !== undefined &&
-                  result.usedDailyBalance !== undefined &&
-                  result.usedDailyBalance >= result.limitDaily;
-                const is7dExhausted = result.totalBalance !== undefined &&
-                  result.usedBalance !== undefined &&
-                  result.usedBalance >= result.totalBalance;
+                // Check if quota is exhausted and mark as unhealthy. The
+                // shared helper applies the reset-expiry short-circuit: a
+                // window whose reset already passed is NOT exhausted, and the
+                // probe must not forceOpen on it.
+                const exhaustion = getQuotaWindowExhaustion(result);
 
-                if (is5hExhausted || is7dExhausted) {
-                  const errorMsg = is5hExhausted
-                    ? `Quota exhausted: 5h limit reached (${result.usedDailyBalance}/${result.limitDaily})`
-                    : `Quota exhausted: 7d balance depleted (${result.usedBalance}/${result.totalBalance})`;
+                if (exhaustion) {
+                  const errorMsg = `Quota exhausted: ${exhaustion.reason}`;
                   for (const m of models) {
                     // Skip forceOpen for rate-limited models — markRateLimited already set
                     // status=open with rateLimitUntil; forceOpen would delete the cooldown.
@@ -656,6 +652,10 @@ export class ActiveProbeService {
                   }
                   this.logger?.warn?.(`${errorMsg} for ${provider.name}, marked as unhealthy`);
                 } else {
+                  // Only recover breakers whose lastError was a quota-exhaustion
+                  // forceOpen, and only when NO declared window is currently
+                  // exhausted or stale-exhausted (getQuotaWindowExhaustion
+                  // already applies the reset-expiry short-circuit).
                   for (const m of models) {
                     const state = healthStore.getState(provider.name, m);
                     if (state && state.status === 'open' && state.lastError?.includes('Quota exhausted')) {

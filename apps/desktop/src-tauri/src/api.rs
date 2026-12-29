@@ -1188,6 +1188,12 @@ mod tests {
             quota_lines(&new_plan, Some("kimi,m")).unwrap(),
             ["5h 12/100 (12.0%)", "7d 40/100 (40.0%)"]
         );
+        let expired5h = json!({"quotas":[{
+            "provider":"kimi","used5h":0,
+            "used30d":10,"limit30d":100,"type30d":"rateLimit",
+            "planWindows":["5h","30d"]
+        }]});
+        assert_eq!(quota_lines(&expired5h, Some("kimi,m")).unwrap(), ["30d 10/100 (10.0%)"]);
     }
 
     #[test]

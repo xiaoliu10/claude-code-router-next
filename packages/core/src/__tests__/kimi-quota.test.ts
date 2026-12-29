@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getQuotaAdapter } from "../services/quota-adapters";
+import { getQuotaAdapter, getQuotaWindowExhaustion } from "../services/quota-adapters";
 import type { LLMProvider } from "../types/llm";
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; vi.restoreAllMocks(); });
@@ -141,6 +141,68 @@ describe("KimiCodingPlanQuotaAdapter plan windows (5h / 7d / 30d)", () => {
       totalBalance: 500, usedBalance: 50, resetTime7d: RESET_7D,
       planWindows: ["5h", "7d"],
     });
+  });
+
+  it("does not round used_ratio into a false exhaustion (0.99996 stays below the cap)", async () => {
+    const payload = structuredClone(legacyPlanPayload) as Record<string, any>;
+    payload.limits = [];
+    delete payload.usages.limit_month_total;
+    delete payload.usages.limit_month_code;
+    payload.usages.limit_5h = { used_ratio: 0.99996, reset_time: RESET_5H };
+    mockPayload(payload);
+    const result = await getQuotaAdapter("https://api.kimi.com/coding/v1")!.queryQuota(provider, 1000);
+    expect(result?.limitDaily).toBe(100);
+    expect(result?.usedDailyBalance).toBeCloseTo(99.996, 6);
+    expect(result?.usedDailyBalance).toBeLessThan(100);
+  });
+
+  it("treats empty and non-positive reset timestamps as absent and falls back to usages reset_time", async () => {
+    const payload = structuredClone(legacyPlanPayload) as Record<string, any>;
+    payload.limits[0].detail = { limit: "100", used: "20", resetTime: "  " };
+    payload.usages.limit_5h = { used_ratio: 0.2, reset_time: RESET_5H };
+    payload.usages.limit_month_total = { used_ratio: 0.3, reset_time: "" };
+    payload.usages.limit_month_code = { used_ratio: 0.3, reset_time: RESET_30D };
+    mockPayload(payload);
+    const result = await getQuotaAdapter("https://api.kimi.com/coding/v1")!.queryQuota(provider, 1000);
+    expect(result).toMatchObject({
+      limitDaily: 100,
+      usedDailyBalance: 20,
+      resetTime: RESET_5H,
+      limitMonthly: 100,
+      usedMonthlyBalance: 30,
+    });
+    // A blank reset on limit_month_total is left absent (never epoch 1970 and
+    // never borrowed from a different sub-window limit_month_code).
+    expect(result?.resetTimeMonthly).toBeUndefined();
+  });
+
+  it("does not let an empty placeholder usage entry shadow a valid fallback key or the legacy 7d path", async () => {
+    const payload = structuredClone(legacyPlanPayload) as Record<string, any>;
+    delete payload.usages.limit_month_total;
+    delete payload.usages.limit_month_code;
+    payload.usages.limit_month_total = { used_ratio: null };
+    payload.usage = { limit: "500", used: "50", resetTime: RESET_7D };
+    mockPayload(payload);
+    const result = await getQuotaAdapter("https://api.kimi.com/coding/v1")!.queryQuota(provider, 1000);
+    expect(result).toMatchObject({ totalBalance: 500, usedBalance: 50, resetTime7d: RESET_7D });
+    expect(result?.limitMonthly).toBeUndefined();
+  });
+
+  it("reports an exhausted monthly cap to exhaustion checks without populating 7d balance fields", async () => {
+    const payload = structuredClone(legacyPlanPayload) as Record<string, any>;
+    delete payload.usages.limit_month_code;
+    payload.usages.limit_month_total = { used_ratio: 1, reset_time: RESET_30D };
+    mockPayload(payload);
+    const result = await getQuotaAdapter("https://api.kimi.com/coding/v1")!.queryQuota(provider, 1000);
+    expect(result).toMatchObject({
+      limitMonthly: 100,
+      usedMonthlyBalance: 100,
+      planWindows: ["5h", "30d"],
+    });
+    expect(result?.totalBalance).toBeUndefined();
+    expect(result?.usedBalance).toBeUndefined();
+    expect(getQuotaWindowExhaustion(result)?.window).toBe("30d");
+    expect(getQuotaWindowExhaustion(result, Date.parse(RESET_30D) + 1)).toBeNull();
   });
 
   it("requests identity encoding and tolerates malformed reset timestamps", async () => {

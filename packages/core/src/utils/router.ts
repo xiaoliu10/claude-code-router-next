@@ -14,6 +14,7 @@ import { ConfigService } from "../services/config";
 import { TokenizerService } from "../services/tokenizer";
 import { getHealthStore } from "../services/provider-health";
 import { getQuotaResult } from "../services/quota-store";
+import { getQuotaWindowExhaustion } from "../services/quota-adapters";
 import { getFallbackPromotionStore } from "./fallback-promotion";
 import {
   routeWithConcurrencyPriority,
@@ -496,21 +497,14 @@ export function diagnoseResolutionFailure(
     };
   }
   const quotaResult = getQuotaResult(provider.name);
-  if (quotaResult) {
-    const is5hExhausted =
-      quotaResult.limitDaily !== undefined &&
-      quotaResult.usedDailyBalance !== undefined &&
-      quotaResult.usedDailyBalance >= quotaResult.limitDaily;
-    const is7dExhausted =
-      quotaResult.totalBalance !== undefined &&
-      quotaResult.usedBalance !== undefined &&
-      quotaResult.usedBalance >= quotaResult.totalBalance;
-    if (is5hExhausted || is7dExhausted) {
-      return {
-        reason: `provider "${providerName}" quota is exhausted`,
-        code: "quota_exhausted",
-      };
-    }
+  // Shared exhaustion judgement (includes reset-expiry short-circuit and the
+  // monthly cap for plans without a weekly window, e.g. Kimi legacy).
+  const exhaustion = getQuotaWindowExhaustion(quotaResult);
+  if (exhaustion) {
+    return {
+      reason: `provider "${providerName}" quota is exhausted: ${exhaustion.reason}`,
+      code: "quota_exhausted",
+    };
   }
   return {
     reason: `unable to resolve model "${configuredModel}"`,
@@ -596,17 +590,8 @@ function resolveConfiguredModel(
 
   // Check quota status - skip if provider quota is exhausted
   const quotaResult = getQuotaResult(found.provider.name);
-  if (quotaResult) {
-    const is5hExhausted = quotaResult.limitDaily !== undefined &&
-      quotaResult.usedDailyBalance !== undefined &&
-      quotaResult.usedDailyBalance >= quotaResult.limitDaily;
-    const is7dExhausted = quotaResult.totalBalance !== undefined &&
-      quotaResult.usedBalance !== undefined &&
-      quotaResult.usedBalance >= quotaResult.totalBalance;
-
-    if (is5hExhausted || is7dExhausted) {
-      return null; // Quota exhausted, skip this provider
-    }
+  if (getQuotaWindowExhaustion(quotaResult)) {
+    return null; // Quota exhausted (with reset-expiry short-circuit), skip
   }
 
   return `${found.provider.name},${found.model}`;

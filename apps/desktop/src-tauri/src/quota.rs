@@ -1724,6 +1724,17 @@ mod tests {
             .into_iter().map(|w| w.label).collect();
         assert_eq!(labels, ["5 小时", "7 天"]);
 
+        // Declared slot whose figures were atomically cleared (expired 5h)
+        // is hidden in the popup just like the web card and tray.
+        let expired5h = json!({
+            "used5h": 0, "reset5h": future,
+            "used30d": 10, "limit30d": 100, "type30d": "rateLimit", "reset30d": future,
+            "planWindows": ["5h", "30d"]
+        });
+        let labels: Vec<String> = aggregate_windows(&expired5h, [false; 3])
+            .into_iter().map(|w| w.label).collect();
+        assert_eq!(labels, ["30 天"]);
+
         // Without planWindows, all reported slots keep rendering.
         let untyped = json!({
             "used5h": 12, "limit5h": 100, "type5h": "rateLimit", "reset5h": future,

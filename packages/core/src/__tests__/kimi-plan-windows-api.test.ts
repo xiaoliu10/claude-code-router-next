@@ -1,10 +1,20 @@
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { mkdirSync, rmSync } from "node:fs";
+import { captureRateLimitHeaders } from "../services/rate-limit";
 import Server from "../server";
 import { registerAdminRoutes } from "../ccr/admin-routes";
 import { getQuotaAdapter } from "../services/quota-adapters";
 import { clearQuotaStore, storeQuotaResult } from "../services/quota-store";
 import type { LLMProvider } from "../types/llm";
+
+// Dedicated CCR_CONFIG_DIR for this test file so parallel vitest workers do
+// not share a usage.sqlite file and race on schema creation (SQLITE_BUSY).
+const testHome = vi.hoisted(() => {
+  const dir = (process.env.TMPDIR || "/tmp") + "/ccr-kimi-plan-api-" + process.pid;
+  process.env.CCR_CONFIG_DIR = dir;
+  return dir;
+});
 
 const { readConfigFileMock } = vi.hoisted(() => ({ readConfigFileMock: vi.fn() }));
 vi.mock("../ccr/config", async (importOriginal) => {
@@ -49,6 +59,13 @@ async function probeKimi(body: unknown): Promise<any> {
 }
 
 describe("GET /api/providers/quota with upstream-declared planWindows", () => {
+  beforeAll(() => {
+    mkdirSync(testHome, { recursive: true });
+  });
+
+  afterAll(() => {
+    rmSync(testHome, { recursive: true, force: true });
+  });
   afterEach(async () => {
     globalThis.fetch = originalFetch;
     clearQuotaStore();
@@ -114,6 +131,7 @@ describe("GET /api/providers/quota with upstream-declared planWindows", () => {
       storeQuotaResult("kimi", figures);
 
       const res = await server.app.inject({ method: "GET", url: "/api/providers/quota" });
+      expect(res.statusCode).toBe(200);
       const row = res.json().quotas.find((q: any) => q.provider === "kimi");
       expect(row.planWindows).toEqual(["5h", "7d"]);
       expect(row.used5h).toBe(12);
@@ -123,6 +141,83 @@ describe("GET /api/providers/quota with upstream-declared planWindows", () => {
       expect(row.reset7d).toBe(future7d);
       expect(row.limit30d).toBeUndefined();
       expect(row.used30d).toBeUndefined();
+
+      // An expired monthly sample is declared but not publishable: the 30d
+      // slot must be cleared atomically, never rendered as 0%.
+      const staleMonthly = { ...figures, limitMonthly: 100, usedMonthlyBalance: 100,
+        resetTimeMonthly: new Date(Date.now() - 3600_000).toISOString(),
+        planWindows: ["5h", "7d", "30d"] } as any;
+      storeQuotaResult("kimi", staleMonthly);
+      const res2 = await server.app.inject({ method: "GET", url: "/api/providers/quota" });
+      const row2 = res2.json().quotas.find((q: any) => q.provider === "kimi");
+      expect(row2.planWindows).toEqual(["5h", "7d", "30d"]);
+      expect(row2.limit30d).toBeUndefined();
+      expect(row2.used30d).toBeUndefined();
+      expect(row2.reset30d).toBeUndefined();
+      expect(row2.limit7d).toBe(100);
+      expect(row2.used7d).toBe(40);
+    } finally {
+      await server.app.close();
+    }
+  });
+
+  it("never mixes header usage with an upstream limit on another scale when upstream omits usage", async () => {
+    const server = await buildRuntime([{
+      name: "kimi", api_base_url: "https://api.kimi.com/coding/v1/chat/completions",
+      api_key: "test-key", models: ["kimi-for-coding"], quota: { limit5h: 77, limit7d: 888 },
+    }]);
+    try {
+      captureRateLimitHeaders("kimi", "https://api.kimi.com/coding/v1", {
+        "x-ratelimit-limit": "1000",
+        "x-ratelimit-remaining": "900",
+        "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 3600),
+      });
+      // 5h detail only carries limit=50 (usage omitted); limit_5h usage entry has none.
+      const figures = await probeKimi({
+        limits: [{ window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" }, detail: { limit: "50", resetTime: future5h } }],
+        usages: {
+          limit_5h: { reset_time: future5h },
+          limit_month_total: { used_ratio: 0.1, reset_time: future30d },
+        },
+      });
+      storeQuotaResult("kimi", figures, "https://api.kimi.com/coding/v1");
+      const res = await server.app.inject({ method: "GET", url: "/api/providers/quota" });
+      const row = res.json().quotas.find((q: any) => q.provider === "kimi");
+      // 5h must publish NOTHING (not header 100/1000, not header-100 with limit 50,
+      // not local config limit 77); 30d pair is complete and stays visible.
+      expect(row.limit5h).toBeUndefined();
+      expect(row.used5h).toBe(0);
+      expect(row.reset5h).toBeUndefined();
+      expect(row.limit7d).toBeUndefined();
+      expect(row.limit30d).toBe(100);
+      expect(row.used30d).toBe(10);
+    } finally {
+      await server.app.close();
+    }
+  });
+
+  it("never copies a 5h reset into a 7d window that has no reset of its own", async () => {
+    const server = await buildRuntime([{
+      name: "kimi", api_base_url: "https://api.kimi.com/coding/v1/chat/completions",
+      api_key: "test-key", models: ["kimi-for-coding"],
+    }]);
+    try {
+      const figures = await probeKimi({
+        limits: [],
+        usages: {
+          limit_5h: { used_ratio: 0.2, reset_time: future5h },
+          limit_7d: { used_ratio: 0.4 },
+        },
+      });
+      expect(figures.resetTime).toBe(future5h);
+      expect(figures.resetTime7d).toBeUndefined();
+      storeQuotaResult("kimi", figures, "https://api.kimi.com/coding/v1");
+      const res = await server.app.inject({ method: "GET", url: "/api/providers/quota" });
+      const row = res.json().quotas.find((q: any) => q.provider === "kimi");
+      expect(row.planWindows).toEqual(["5h", "7d"]);
+      expect(row.used7d).toBe(40);
+      expect(row.reset7d).toBeUndefined();
+      expect(row.reset5h).toBe(future5h);
     } finally {
       await server.app.close();
     }

@@ -1,4 +1,5 @@
 import type { ProviderQuotaResult } from "./quota-adapters";
+import { isKimiQuotaHost } from "./quota-adapters";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { join } from "path";
 import { HOME_DIR } from "@wengine-ai/claude-code-router-shared";
@@ -6,6 +7,9 @@ import { HOME_DIR } from "@wengine-ai/claude-code-router-shared";
 export interface StoredQuotaResult extends ProviderQuotaResult {
   provider: string;
   capturedAt: number;
+  /** Inference base URL of the probed provider, recorded so the admin quota
+   *  projection can classify legacy cache entries by their quota adapter. */
+  baseUrl?: string;
 }
 
 const RUNTIME_DIR = join(HOME_DIR, "runtime");
@@ -17,7 +21,8 @@ let saveTimer: ReturnType<typeof setInterval> | null = null;
 
 export function storeQuotaResult(
   providerName: string,
-  result: ProviderQuotaResult
+  result: ProviderQuotaResult,
+  baseUrl?: string
 ): void {
   if (!providerName) return;
 
@@ -25,6 +30,7 @@ export function storeQuotaResult(
     ...result,
     provider: providerName,
     capturedAt: Date.now(),
+    ...(baseUrl ? { baseUrl } : {}),
   });
 }
 
@@ -46,6 +52,22 @@ export function clearQuotaStore(): void {
 
 // --- Persistence ---
 
+/** Pure restore guard for persisted quota entries (unit-testable). */
+export function shouldRestorePersistedQuota(item: unknown, now: number): boolean {
+  if (!item || typeof item !== "object" || typeof (item as { provider?: unknown }).provider !== "string") {
+    return false;
+  }
+  const entry = item as { capturedAt?: number; baseUrl?: string; planWindows?: unknown };
+  // Skip entries older than 24 hours — quota data goes stale
+  if (entry.capturedAt && now - entry.capturedAt > 24 * 60 * 60 * 1000) return false;
+  // Pre-upgrade Kimi cache entries lack planWindows and carry a 7d pair
+  // fabricated from the legacy top-level usage object; drop them so the
+  // first post-upgrade probe repopulates with window-aware figures instead
+  // of briefly showing (or routing on) the fake 7d.
+  if (isKimiQuotaHost(entry.baseUrl) && !Array.isArray(entry.planWindows)) return false;
+  return true;
+}
+
 function loadFromDisk(): void {
   try {
     if (!existsSync(PERSIST_FILE)) return;
@@ -53,9 +75,7 @@ function loadFromDisk(): void {
     if (!Array.isArray(data)) return;
     const now = Date.now();
     for (const item of data) {
-      if (item && item.provider) {
-        // Skip entries older than 24 hours — quota data goes stale
-        if (item.capturedAt && now - item.capturedAt > 24 * 60 * 60 * 1000) continue;
+      if (shouldRestorePersistedQuota(item, now)) {
         quotaStore.set(item.provider, item);
       }
     }

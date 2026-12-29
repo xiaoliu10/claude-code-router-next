@@ -612,14 +612,23 @@ function tryParseDate(value: unknown): string | undefined {
   if (typeof value !== "string" && typeof value !== "number") return undefined;
   // Numeric timestamps may be seconds (Aliyun gateways sometimes use s) —
   // anything below 1e12 is treated as seconds and scaled to ms.
-  let coerced = value;
-  if (typeof value === "number" && value < 1e12) {
-    coerced = value * 1000;
+  let coerced: string | number = value;
+  if (typeof value === "number") {
+    if (!Number.isFinite(value) || value <= 0) return undefined;
+    if (value < 1e12) coerced = value * 1000;
   }
   if (typeof value === "string") {
-    const asNum = Number(value.trim());
-    if (Number.isFinite(asNum) && asNum < 1e12) {
-      coerced = asNum * 1000;
+    const trimmed = value.trim();
+    if (!trimmed) return undefined;
+    const asNum = Number(trimmed);
+    if (Number.isFinite(asNum)) {
+      // Empty/whitespace/zero/negative strings are absent data, never epoch
+      // 1970 — a fabricated 1970 date blocks the reset fallback below and
+      // reads as expired everywhere downstream.
+      if (asNum <= 0) return undefined;
+      coerced = asNum < 1e12 ? asNum * 1000 : asNum;
+    } else {
+      coerced = trimmed;
     }
   }
   const date = new Date(coerced);
@@ -947,12 +956,26 @@ function kimiDetailForDuration(limits: unknown[], targetMs: number, allowFirstFa
   return undefined;
 }
 
+/**
+ * A usage entry is usable when it carries at least one finite numeric quota
+ * figure. Empty-object / null-field placeholders must not shadow a later
+ * fallback key (e.g. an empty limit_month_total hiding a valid
+ * limit_month_code) nor block the legacy top-level usage path.
+ */
+function kimiUsageEntryHasFigures(entry: unknown): entry is Record<string, unknown> {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
+  const e = entry as Record<string, unknown>;
+  return ["limit", "used", "remaining", "used_ratio"].some(
+    (key) => parseOptionalNumber(e[key]) !== undefined
+  );
+}
+
 function kimiUsageEntry(usages: unknown, keys: readonly string[]): any {
   if (!usages || typeof usages !== "object" || Array.isArray(usages)) return undefined;
   const map = usages as Record<string, unknown>;
   for (const key of keys) {
     const value = map[key];
-    if (value && typeof value === "object" && !Array.isArray(value)) return value;
+    if (kimiUsageEntryHasFigures(value)) return value;
   }
   return undefined;
 }
@@ -989,7 +1012,15 @@ function resolveKimiWindow(
   }
   if (!uPair) {
     const ratio = parseOptionalNumber(u.used_ratio);
-    if (ratio !== undefined) uPair = { limit: 100, used: fractionToPercent(ratio) };
+    // Keep ratio precision (6 decimal places on the 0–100 scale), NOT the
+    // 2dp percent rounding of fractionToPercent: rounding to 2dp turns ratios
+    // in [0.99995, 1) into 100 and fabricates exhaustion (router + breaker
+    // react to used >= limit). Math.round(*1e8)/1e6 also strips IEEE-754
+    // multiplication dust (0.0794*100 = 7.9399999999999995). Display layers
+    // round for presentation.
+    if (ratio !== undefined && Number.isFinite(ratio)) {
+      uPair = { limit: 100, used: Math.max(0, Math.round(ratio * 1e8) / 1e6) };
+    }
   }
 
   const pair =
@@ -1013,8 +1044,8 @@ class KimiCodingPlanQuotaAdapter extends BaseQuotaAdapter {
     if (!authToken || !authToken.trim()) return null;
 
     try {
-      // Base fetchJson sends Accept-Encoding: identity (ProxyAgent responses are
-      // not transparently gunzipped) and reuses the shared proxy dispatcher.
+      // fetchJson keeps the pre-existing Accept-Encoding: identity and shared
+      // proxy dispatcher behaviour while removing the hand-rolled fetch.
       const payload = await this.fetchJson(
         "https://api.kimi.com/coding/v1/usages",
         provider,
@@ -1031,13 +1062,18 @@ class KimiCodingPlanQuotaAdapter extends BaseQuotaAdapter {
       const weeklyUsage = kimiUsageEntry(usages, KIMI_WEEKLY_USAGE_KEYS);
 
       // 5-hour window: exact limits detail preferred, usages.limit_5h fills gaps.
+      const monthlyUsageHasFigures = kimiUsageEntryHasFigures(monthlyUsage);
       const w5h = resolveKimiWindow(
         kimiDetailForDuration(limits, KIMI_FIVE_HOUR_MS, true),
         kimiUsageEntry(usages, ["limit_5h"])
       );
+      const has5h = w5h.limit !== undefined || w5h.used !== undefined;
       if (w5h.limit !== undefined) result.limitDaily = w5h.limit;
       if (w5h.used !== undefined) result.usedDailyBalance = w5h.used;
-      if (w5h.reset) result.resetTime = w5h.reset;
+      // resetTime is the 5h/7d staleness anchor in admin-routes — it may only
+      // carry a 5h reset when the 5h window actually reported figures, never a
+      // 7d/monthly reset and never a bare 5h reset with no figures.
+      if (w5h.reset && has5h) result.resetTime = w5h.reset;
 
       // Weekly (7d) window. Only fall back to legacy top-level usage when the
       // payload does not report a monthly plan window: legacy 5h+30d plans also
@@ -1048,11 +1084,8 @@ class KimiCodingPlanQuotaAdapter extends BaseQuotaAdapter {
         const w7d = resolveKimiWindow(detail7d, weeklyUsage);
         if (w7d.limit !== undefined) result.totalBalance = w7d.limit;
         if (w7d.used !== undefined) result.usedBalance = w7d.used;
-        if (w7d.reset) {
-          result.resetTime7d = w7d.reset;
-          if (!result.resetTime) result.resetTime = w7d.reset;
-        }
-      } else if (monthlyUsage === undefined) {
+        if (w7d.reset) result.resetTime7d = w7d.reset;
+      } else if (!monthlyUsageHasFigures) {
         const usage = payload.usage;
         if (usage && typeof usage === "object") {
           const limit = parseOptionalNumber(usage.limit);
@@ -1069,10 +1102,7 @@ class KimiCodingPlanQuotaAdapter extends BaseQuotaAdapter {
               result.remainingBalance = remaining;
             }
           }
-          if (reset) {
-            result.resetTime7d = reset;
-            if (!result.resetTime) result.resetTime = reset;
-          }
+          if (reset) result.resetTime7d = reset;
         }
       }
 
@@ -1923,6 +1953,81 @@ function getHostname(baseUrl: string): string | null {
   } catch {
     return null;
   }
+}
+
+/** Host predicate for Kimi Coding Plan quota sources. Exported so the admin
+ *  quota projection can recognise pre-upgrade Kimi cache entries whose stored
+ *  7d figures were fabricated from the legacy top-level usage object. */
+export function isKimiQuotaHost(baseUrl: string | undefined): boolean {
+  if (!baseUrl) return false;
+  const hostname = getHostname(baseUrl);
+  return (
+    hostname === "kimi.com" ||
+    (hostname !== null && hostname.endsWith(".kimi.com")) ||
+    hostname === "moonshot.cn" ||
+    (hostname !== null && hostname.endsWith(".moonshot.cn"))
+  );
+}
+
+export interface QuotaWindowExhaustion {
+  /** Human-readable reason, e.g. "5h limit reached (100/100)". */
+  reason: string;
+  window: "5h" | "7d" | "30d";
+}
+
+/**
+ * Single source of truth for "is this quota sample exhausted?" used by the
+ * router guard and the active probe. A window only counts as exhausted when
+ * BOTH limit and used are present and its reset has not already passed —
+ * a stale sample whose reset lies in the past must never block routing or
+ * open the breaker (the next successful probe repopulates it).
+ */
+export function getQuotaWindowExhaustion(
+  result: ProviderQuotaResult | undefined | null,
+  nowMs: number = Date.now()
+): QuotaWindowExhaustion | null {
+  if (!result || typeof result !== "object") return null;
+  const expired = (iso: string | undefined): boolean =>
+    typeof iso === "string" && Number.isFinite(Date.parse(iso)) &&
+    Date.parse(iso) <= nowMs;
+
+  if (
+    typeof result.limitDaily === "number" && result.limitDaily > 0 &&
+    typeof result.usedDailyBalance === "number" &&
+    result.usedDailyBalance >= result.limitDaily &&
+    !expired(result.resetTime)
+  ) {
+    return {
+      window: "5h",
+      reason: "5h limit reached (" + result.usedDailyBalance + "/" + result.limitDaily + ")",
+    };
+  }
+
+  if (
+    typeof result.totalBalance === "number" && result.totalBalance > 0 &&
+    typeof result.usedBalance === "number" &&
+    result.usedBalance >= result.totalBalance &&
+    !expired(result.resetTime7d)
+  ) {
+    return {
+      window: "7d",
+      reason: "7d balance depleted (" + result.usedBalance + "/" + result.totalBalance + ")",
+    };
+  }
+
+  if (
+    typeof result.limitMonthly === "number" && result.limitMonthly > 0 &&
+    typeof result.usedMonthlyBalance === "number" &&
+    result.usedMonthlyBalance >= result.limitMonthly &&
+    !expired(result.resetTimeMonthly)
+  ) {
+    return {
+      window: "30d",
+      reason: "monthly cap reached (" + result.usedMonthlyBalance + "/" + result.limitMonthly + ")",
+    };
+  }
+
+  return null;
 }
 
 function getUrlPath(baseUrl: string): string | null {
