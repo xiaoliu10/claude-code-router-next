@@ -11,7 +11,8 @@ import { clearCodexRouterRefs } from "./router";
  * every error is a stable, sanitized code.
  *
  * Lifecycle: one explicit user action at a time under the shared management
- * lease (login/sync/disconnect/model hide/restore), quota auto-reads once per
+ * lease (login/sync/disconnect/model hide/restore), the service-tier flip and
+ * quota refresh run lease-free, quota auto-reads once per
  * mount behind a valid-only TTL cache with a manual refresh, host disabled
  * flips re-render in place (never a remount), and unmount cancels the login
  * session and all loops while a deferred mutation keeps the lease until it
@@ -20,15 +21,16 @@ import { clearCodexRouterRefs } from "./router";
 import type { PluginCardMountProps } from "../../../ui/src/utils/plugin-card";
 import type {
   CodexLoginPollView, CodexLoginStartView, CodexStatusView, CodexUsageView,
-  CodexResetCreditsView, CodexResetCreditView,
+  CodexResetCreditsView, CodexResetCreditView, CodexServiceTierSetting,
 } from "./card-types";
 import {
-  CODEX_PROVIDER_NAME, clearCodexUsageCache, codexConnected, codexStateKey,
-  codexWindowUnit, formatCodexClock, freshCodexUsage, isValidCodexCallbackUrl,
+  CODEX_PROVIDER_NAME, CODEX_SERVICE_TIERS, clearCodexUsageCache,
+  codexConnected, codexStateKey, codexWindowUnit, formatCodexClock,
+  freshCodexUsage, isCodexServiceTierSetting, isValidCodexCallbackUrl,
   maskCodexAccountId, mergeCodexProvider, parseCodexLoginPoll,
-  parseCodexLoginStart, parseCodexMutation, parseCodexStatus, parseCodexUsage,
-  parseCodexResetCredits, parseCodexResetConsume,
-  rememberCodexUsage, sanitizeCodexErrorCode,
+  parseCodexLoginStart, parseCodexMutation, parseCodexServiceTier,
+  parseCodexStatus, parseCodexUsage, parseCodexResetCredits,
+  parseCodexResetConsume, rememberCodexUsage, sanitizeCodexErrorCode,
 } from "./card-types";
 import { codexLocales } from "./locales";
 
@@ -215,7 +217,7 @@ function wait(ms: number, signal: AbortSignal, wakeListeners?: Set<() => void>):
 const mounted = new WeakMap<HTMLElement, () => void>();
 
 type UsagePhase = "idle" | "reading" | "ready" | "unavailable";
-type ActionKind = "login" | "sync" | "disconnect" | "usage" | "hide" | "restore" | "reset";
+type ActionKind = "login" | "sync" | "disconnect" | "usage" | "hide" | "restore" | "reset" | "tier";
 /** The one explicit action in flight; `model` scopes hide/restore per chip. */
 interface ActiveAction { kind: ActionKind; model?: string }
 
@@ -276,6 +278,13 @@ export function mount(el: HTMLElement, props: PluginCardMountProps): void {
   // oldest available credit is the default target (upstream CLI behavior).
   let resetCredits: CodexResetCreditsView | null = null;
   let resetPhase: "idle" | "reading" | "ready" | "unavailable" = "idle";
+  // Service tier (follow/standard/priority): read once per mount for any
+  // state that renders the account surface. A failed read (an older gateway
+  // or plugin without the route, or a transient error) hides the selector
+  // quietly; the next mount retries. Saving never reconciles the config
+  // draft — the plugin keeps the tier in its own store file.
+  let tier: CodexServiceTierSetting | null = null;
+  let tierPhase: "idle" | "ready" | "unavailable" = "idle";
   let login: CodexLoginStartView | null = null;
   let cancelling = false;
   let pasteField: HTMLInputElement | null = null;
@@ -477,6 +486,53 @@ export function mount(el: HTMLElement, props: PluginCardMountProps): void {
     if (alive) render();
   };
 
+  // ---- service tier ---------------------------------------------------------
+  // Read-only mount read plus an explicit save. The tier lives in the plugin's
+  // own store: no draft reconciliation, no management lease, no page-busy on
+  // the read. A save rides the same single-action lock as every other control.
+  const readTier = async (id: number) => {
+    if (!alive || tierPhase === "ready") return;
+    try {
+      const reply = await props.callApi<unknown>("/service-tier", { timeoutMs: 10_000 });
+      const parsed = parseCodexServiceTier(reply);
+      if (alive && generation === id) {
+        if (parsed) { tier = parsed; tierPhase = "ready"; }
+        else tierPhase = "unavailable";
+      }
+    } catch {
+      if (alive && generation === id) tierPhase = "unavailable";
+    }
+    if (alive && generation === id) render();
+  };
+
+  const saveTier = async (id: number, requested: CodexServiceTierSetting) => {
+    props.onBusy?.(true);
+    try {
+      // A 200 reply echoes the applied tier. The host bridge surfaces non-2xx
+      // as sanitized codes; both route codes (invalid / write-failed) carry no
+      // dedicated copy, so they land on the stable tier failure text.
+      const reply = await props.callApi<unknown>("/service-tier", { method: "PUT", body: JSON.stringify({ tier: requested }), timeoutMs: 15_000 });
+      const confirmed = parseCodexServiceTier(reply);
+      if (!alive || generation !== id) return;
+      if (!confirmed) throw new Error("invalid tier reply");
+      tier = confirmed;
+      // Today's route echoes the validated request verbatim; a future clamp
+      // would break that identity — show the truth, but not as a success.
+      if (confirmed !== requested) errorKey = "tier_failed";
+      else toast = t("tier_saved");
+    } catch {
+      // The store write did not persist; keep showing the previous value.
+      if (alive && generation === id) errorKey = "tier_failed";
+    } finally {
+      props.onBusy?.(false);
+      if (alive && generation === id) {
+        locked = false;
+        if (action?.kind === "tier") action = null;
+        render();
+      }
+    }
+  };
+
   const oldestResetCredit = (): CodexResetCreditView | null => {
     const available = (resetCredits?.credits ?? []).filter(c => c.status === "available");
     if (!available.length) return null;
@@ -493,6 +549,14 @@ export function mount(el: HTMLElement, props: PluginCardMountProps): void {
       errorKey = null;
       render();
       return void readUsage(++generation);
+    }
+    if (kind === "tier") {
+      if (!isCodexServiceTierSetting(argument) || argument === tier) return;
+      locked = true;
+      action = { kind };
+      errorKey = null;
+      render();
+      return void saveTier(++generation, argument);
     }
     if (props.acquireManagement) {
       release = props.acquireManagement();
@@ -817,6 +881,35 @@ export function mount(el: HTMLElement, props: PluginCardMountProps): void {
         usageBox.append(row);
       }
       body.append(usageBox);
+      if (tierPhase === "ready" && tier) {
+        const row = styled("div", "flex max-w-md flex-wrap items-center gap-2 border-t border-white/5 pt-1.5");
+        const label = styled("label", "text-[11px] text-muted-foreground", t("tier_title")) as HTMLLabelElement;
+        label.htmlFor = "codex-tier-select";
+        const select = styled("select", "h-7 rounded-lg border border-input bg-input/50 px-2 text-[11px] font-medium text-foreground disabled:opacity-40") as HTMLSelectElement;
+        select.id = "codex-tier-select";
+        select.disabled = disabled;
+        select.setAttribute("aria-busy", String(action?.kind === "tier"));
+        for (const value of CODEX_SERVICE_TIERS) {
+          const option = document.createElement("option");
+          option.value = value;
+          option.textContent = t(`tier_${value}`);
+          select.append(option);
+        }
+        select.value = tier;
+        select.onchange = () => {
+          const next = select.value;
+          if (isCodexServiceTierSetting(next) && next !== tier) void run("tier", next);
+        };
+        row.append(label, select);
+        if (tier === "priority") {
+          // The burn warning is wired to the select like the desktop panel.
+          const hint = styled("span", "text-[10px] text-amber-600", t("tier_hint"));
+          hint.id = "codex-tier-hint";
+          select.setAttribute("aria-describedby", hint.id);
+          row.append(hint);
+        }
+        body.append(row);
+      }
     }
 
     const cooldown = status?.coolingUntil !== undefined && state === "cooldown"
@@ -988,6 +1081,12 @@ export function mount(el: HTMLElement, props: PluginCardMountProps): void {
       if (mountState === "connected" || mountState === "cooldown") {
         void autoReadUsage();
         void readResetCredits(generation);
+      }
+      // The tier selector belongs to the account surface (connected, cooling
+      // or latched error) — exactly where you may want to drop out of Fast
+      // while the account is cooling.
+      if (mountState === "connected" || mountState === "cooldown" || mountState === "error") {
+        void readTier(generation);
       }
     });
   };

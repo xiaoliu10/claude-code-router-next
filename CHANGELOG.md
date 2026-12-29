@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### English
+
+- The web console's Codex subscription card now offers the service tier selector that so far only existed in the desktop quota panel: Follow request / Standard / Fast is read once per visit, saved with an explicit PUT that echoes the applied tier, keeps the previous value with a stable error when the save fails, and hides quietly on a failed read — retried on the next visit, without the desktop panel's in-place retry button. This closes the web/desktop parity gap left by the desktop-only selector shipped in 2.3.2438.
+
+### 中文
+
+- 网页控制台的 Codex 订阅卡片现在提供此前只有桌面额度面板才有的服务层级选择器：每次访问读取一次「跟随请求 / 标准 / 快速（Fast）」，保存用显式 PUT 并以响应回显的档位为准，保存失败时保留原值并给出稳定错误文案，读取失败或网关/插件版本过旧（无该路由）时安静隐藏、下次访问自动重试（桌面面板的就地「重新读取」按钮网页卡片不提供）。由此补齐 2.3.2438 只做桌面一侧留下的网页/桌面功能差距。
+
 ## [2.3.2462] - 2026-12-28
 
 ### English

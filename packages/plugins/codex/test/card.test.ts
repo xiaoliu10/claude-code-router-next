@@ -2,9 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mount, unmount, createCodexLogin } from "../src/card-entry";
 import { codexLocales } from "../src/locales";
 import {
-  CODEX_PROVIDER_NAME, codexStateKey, codexWindowUnit, formatCodexClock,
-  isValidCodexCallbackUrl, maskCodexAccountId, mergeCodexProvider,
-  parseCodexLoginStart, parseCodexStatus, parseCodexUsage, sanitizeCodexErrorCode,
+  CODEX_PROVIDER_NAME, CODEX_SERVICE_TIERS, codexStateKey, codexWindowUnit,
+  formatCodexClock, isCodexServiceTierSetting, isValidCodexCallbackUrl,
+  maskCodexAccountId, mergeCodexProvider, parseCodexLoginStart,
+  parseCodexServiceTier, parseCodexStatus, parseCodexUsage, sanitizeCodexErrorCode,
 } from "../src/card-types";
 
 /** Minimal DOM test double: exercises real mount/unmount/event handlers without
@@ -201,7 +202,7 @@ describe("self-contained Codex plugin card", () => {
     };
     const h = harness({ "/status": () => COOLED, "/usage": () => USAGE });
     await tick();
-    expect(h.callApi.mock.calls.map(([path]) => path)).toEqual(["/status", "/usage", "/reset-credits"]);
+    expect(h.callApi.mock.calls.map(([path]) => path)).toEqual(["/status", "/usage", "/reset-credits", "/service-tier"]);
     expect(h.host.text()).toContain(en.status.cooldown);
     expect(h.host.text()).toContain("user@example.test");
     expect(h.host.text()).toContain(en.usage_primary.replace("{{window}}", "5 h"));
@@ -290,7 +291,7 @@ describe("self-contained Codex plugin card", () => {
 
   it("connected shows account/plan/models; quota auto-reads exactly once with window lines, never tokens", async () => {
     const h = harness(); await tick();
-    expect(h.callApi.mock.calls.map(([path]) => path)).toEqual(["/status", "/usage", "/reset-credits"]);
+    expect(h.callApi.mock.calls.map(([path]) => path)).toEqual(["/status", "/usage", "/reset-credits", "/service-tier"]);
     expect(h.host.text()).toContain("user@example.test");
     expect(h.host.text()).toContain("9f8e7d…5678"); // masked account id, never the full uuid
     expect(h.host.text()).not.toContain("9f8e7d6c-1234-5678-90ab-cdef12345678");
@@ -316,7 +317,7 @@ describe("self-contained Codex plugin card", () => {
         savedAt: Date.now(), entry: { value: USAGE, at: Date.now() },
       }));
       await tick();
-      expect(h.callApi.mock.calls.map(([path]) => path)).toEqual(["/status", "/reset-credits"]);
+      expect(h.callApi.mock.calls.map(([path]) => path)).toEqual(["/status", "/reset-credits", "/service-tier"]);
       expect(h.host.text()).toContain("5 h");
       expect(h.host.text()).toContain(en.usage_updated.slice(0, 8));
       unmount(h.host as any);
@@ -746,6 +747,85 @@ describe("self-contained Codex plugin card", () => {
     expect(nc.host.all().some(n => n.tag === "summary" && n.textContent === en.hidden_models.replace("{{count}}", "0"))).toBe(false);
   });
 
+  it("service tier: reads once on a connected mount and renders a labeled selector with the applied value", async () => {
+    const h = harness({ "/service-tier": () => ({ tier: "follow" }) });
+    await tick();
+    const reads = h.callApi.mock.calls.filter(([path]) => path === "/service-tier");
+    expect(reads).toHaveLength(1);
+    expect(reads[0][1]?.method).toBeUndefined(); // GET read
+    const label = h.host.all().find(n => n.tag === "label")!;
+    expect(label.textContent).toBe(en.tier_title);
+    const select = h.host.all().find(n => n.tag === "select") as any;
+    expect(select).toBeTruthy();
+    expect(select.value).toBe("follow");
+    expect(select.disabled).toBe(false);
+  });
+
+  it("service tier save: PUT carries { tier }, the echoed value wins, no management lease, busy toggles", async () => {
+    let settle: (value: unknown) => void = () => {};
+    const h = harness({
+      "/service-tier": (init?: any) => {
+        if (init?.method === "PUT") return new Promise(resolve => { settle = resolve; });
+        return { tier: "follow" };
+      },
+    });
+    await tick();
+    const select = () => h.host.all().find(n => n.tag === "select") as any;
+    select().value = "priority";
+    select().onchange?.();
+    await tick();
+    const puts = h.callApi.mock.calls.filter(([path, init]) => path === "/service-tier" && init?.method === "PUT");
+    expect(JSON.parse(puts[0]?.[1]?.body ?? "{}")).toEqual({ tier: "priority" });
+    expect(select().disabled).toBe(true); // in-flight guard while saving
+    expect(h.onBusy).toHaveBeenCalledWith(true);
+    settle({ tier: "priority" }); await tick();
+    expect(select().value).toBe("priority");
+    expect(h.host.text()).toContain(en.tier_priority);
+    expect(h.host.text()).toContain(en.tier_hint); // priority shows the burn hint
+    expect(h.host.text()).toContain(en.tier_saved);
+    expect(h.onBusy).toHaveBeenCalledWith(false);
+    expect(h.release).not.toHaveBeenCalled(); // lease-free flip
+  });
+
+  it("a failed tier save surfaces the stable error, keeps the previous value and stays usable", async () => {
+    const h = harness({
+      "/service-tier": (init?: any) => init?.method === "PUT"
+        ? { ok: false, success: false, error: "codex_config_write_failed" }
+        : { tier: "follow" },
+    });
+    await tick();
+    const select = () => h.host.all().find(n => n.tag === "select") as any;
+    select().value = "priority";
+    select().onchange?.(); await tick();
+    expect(h.host.text()).toContain(en.errors.tier_failed);
+    expect(select().value).toBe("follow"); // store still holds the old tier
+    expect(select().disabled).toBe(false); // released
+    // A retry reaches the endpoint again (no dead latch).
+    select().value = "standard";
+    select().onchange?.(); await tick();
+    const puts = h.callApi.mock.calls.filter(([path, init]) => path === "/service-tier" && init?.method === "PUT");
+    expect(puts).toHaveLength(2);
+  });
+
+  it("an unreadable tier reply hides the selector quietly; a never-connected account never reads the tier", async () => {
+    const h = harness({ "/service-tier": () => ({ success: true }) }); // malformed → unavailable
+    await tick();
+    expect(h.host.all().some(n => n.tag === "select")).toBe(false);
+    const nc = harness({ "/status": () => NOT_CONNECTED });
+    await tick();
+    expect(nc.callApi.mock.calls.some(([path]) => path === "/service-tier")).toBe(false);
+  });
+
+  it("service tier renders localized in zh", async () => {
+    const zh = codexLocales.zh.codex as any;
+    const h = harness({ "/service-tier": () => ({ tier: "priority" }) }, false, "zh");
+    await tick();
+    const label = h.host.all().find(n => n.tag === "label")!;
+    expect(label.textContent).toBe(zh.tier_title);
+    expect(h.host.text()).toContain(zh.tier_priority);
+    expect(h.host.text()).toContain(zh.tier_hint);
+  });
+
   it("expired status shows the re-login help; a connected cooldown shows the localized reset line", async () => {
     const h = harness({
       "/status": () => ({ ...CONNECTED, status: "expired" }),
@@ -850,6 +930,13 @@ describe("self-contained Codex plugin card", () => {
     expect(isValidCodexCallbackUrl("https://evil.test/?code=a&state=b")).toBe(true); // server re-validates
     expect(isValidCodexCallbackUrl("javascript:alert(1)")).toBe(false);
     expect(isValidCodexCallbackUrl("http://127.0.0.1:1455/auth/callback?state=b")).toBe(false);
+    expect(parseCodexServiceTier({ tier: "priority" })).toBe("priority");
+    expect(parseCodexServiceTier({ tier: "ultra" })).toBeNull();
+    expect(parseCodexServiceTier({ nope: 1 })).toBeNull();
+    expect(parseCodexServiceTier(null)).toBeNull();
+    expect(isCodexServiceTierSetting("follow")).toBe(true);
+    expect(isCodexServiceTierSetting("priority ")).toBe(false);
+    expect(CODEX_SERVICE_TIERS).toEqual(["follow", "standard", "priority"]);
     expect(sanitizeCodexErrorCode("login_expired")).toBe("login_expired");
     expect(sanitizeCodexErrorCode("<img>")).toBeNull();
     expect(maskCodexAccountId("short")).toBe("short");
