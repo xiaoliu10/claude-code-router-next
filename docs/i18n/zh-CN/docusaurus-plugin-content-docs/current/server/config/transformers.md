@@ -192,7 +192,7 @@ interface UnifiedMessage {
 
 对 `gpt-6.3-astra` 这类模型，请配合官方 Responses 端点（`https://api.openai.com/v1/responses`）使用：这类模型在 Chat Completions 上**即使不传 `reasoning_effort` 也拒绝函数工具**（报错 "function tools conflict with the default 'reasoning_effort' in Chat Completions"）。调用方原请求不会被改动，后续回退到 Chat 供应商的尝试仍能看到原始的 `reasoning_effort` 与 `max_completion_tokens`。
 
-> **原生 `/v1/responses` 入站的限制（main 上预存行为，本次映射未改动）：** 对 `/v1/responses` 请求，CCR 会在供应商转换器之前执行 `normalizeResponsesBody`，并且当供应商只配置 `openai-responses` 一个转换器时会走 bypass 跳过转换器。这条既有管线会丢弃原生 `summary`，且在单转换器 bypass 路径（或 `input` 为字符串）下可能把归一化后的 Chat 形态字段而非原生 Responses 的 `input`/`instructions` 发给上游。应在 `routes.ts` 层单独修复；Chat（`/v1/chat/completions`）与 Anthropic Messages（`/v1/messages`）入口不经过该路径。
+> **原生 `/v1/responses` 入站的限制（main 上预存行为，本次映射未改动）：** 对 `/v1/responses` 请求，CCR 会在供应商转换器之前执行 `normalizeResponsesBody`，并且当供应商只配置 `openai-responses` 一个转换器时会走 bypass 跳过转换器。这条既有管线会丢弃原生 `summary`，把 `instructions` 改写为顶层 `system` 字符串（转换器实际执行时也不会将其转回 Responses 的 `instructions`）；在单转换器 bypass 路径（或 `input` 为字符串）下还会把归一化后的 Chat 形态字段而非原生 Responses 的 `input` 发给上游。应在 `routes.ts` 层单独修复；Chat（`/v1/chat/completions`）与 Anthropic Messages（`/v1/messages`）入口不经过该路径。
 
 ### amd
 

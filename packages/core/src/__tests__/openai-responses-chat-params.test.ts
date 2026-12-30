@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import Server from "../server";
 import { getHealthStore } from "../services/provider-health";
 import { resetFallbackPromotionStore } from "../utils/fallback-promotion";
@@ -216,6 +216,21 @@ describe("OpenAIResponsesTransformer Chat field mapping (unit)", () => {
       expect(out).not.toHaveProperty("reasoning_effort");
       expect(out).not.toHaveProperty("reasoning");
     }
+  });
+
+  it("explicit reasoning { enabled: true } without effort or chatEffort emits only summary 'auto' (same as pre-PR)", async () => {
+    const out: any = await transformer.transformRequestIn(
+      {
+        model,
+        reasoning: { enabled: true } as any,
+        messages: [{ role: "user", content: "hi" }],
+      } as any,
+      { baseUrl: OFFICIAL_RESPONSES_URL } as any
+    );
+    expect(out.reasoning).not.toHaveProperty("enabled");
+    expect(out.reasoning.effort).toBeUndefined();
+    // JSON.stringify drops undefined `effort` — matches pre-PR wire bytes.
+    expect(JSON.parse(JSON.stringify(out.reasoning))).toEqual({ summary: "auto" });
   });
 
   it("explicit reasoning.enabled=false maps to effort 'none' and is never re-enabled by chat effort (M1)", async () => {
