@@ -178,6 +178,15 @@ Transforms requests to be compatible with Anthropic-style APIs:
 
 Use `OpenAI` as the final request transformer for Chat Completions. It maps unified `reasoning` to `reasoning_effort` and removes the nested object. An explicit Chat effort takes precedence. Disabled thinking maps to `none`, a bare enabled switch to `medium`, and CCR's `max` to `xhigh`. Supported tiers vary by model. A later reasoning-aware adapter such as `amd` takes over the mapping; other request transformers (e.g. `maxtoken`, `sampling`) receive the already-normalized body. On `/v1/chat/completions` a single-entry `["OpenAI"]` provider stays in passthrough mode, so native Chat bodies are forwarded verbatim.
 
+### openai-responses
+
+Targets the OpenAI Responses API (`/v1/responses`). Besides converting messages, tools and tool results into Responses `input` items, it maps Chat-style fields that the Responses API does not accept:
+
+- Top-level `reasoning_effort` becomes `reasoning.effort` (forwarded verbatim, including `none`) and the top-level field is removed. An explicit `reasoning` object keeps its own `effort` and `summary` (default `auto`); `reasoning_effort` only fills in a missing `effort`.
+- `max_tokens` and `max_completion_tokens` become `max_output_tokens` (an explicit `max_output_tokens` wins; between the two Chat keys, `max_completion_tokens` wins). Both Chat keys are removed.
+
+Use this transformer with an official Responses endpoint (`https://api.openai.com/v1/responses`) for models such as `gpt-6.3-astra`, which refuse function tools on Chat Completions even with no `reasoning_effort` supplied ("function tools conflict with the default 'reasoning_effort' in Chat Completions"). The caller's request is only read, so later fallback attempts to Chat providers still see `reasoning_effort` and `max_completion_tokens`. Codex subscription providers running through the Codex plugin are unaffected: its finalizer drops output caps (`max_output_tokens`) and keeps Codex's own reasoning handling.
+
 ### amd
 
 Specialized transformer for AMD Radeon Cloud's OpenAI-compatible chat completions endpoint:

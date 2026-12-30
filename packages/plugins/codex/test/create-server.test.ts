@@ -93,7 +93,7 @@ it("real createCcrServer: tarball activation, admin auth/guards, both endpoint t
           const tool = { name: "weather", description: "fixture", input_schema: { type: "object" } };
           const payload = endpoint === "/v1/messages"
             ? { model: "codex-subscription,fixture-model", max_tokens: 32, stream: true, messages: [{ role: "user", content: "hello" }], ...(scenario === "tool" ? { tools: [tool] } : {}) }
-            : { model: "codex-subscription,fixture-model", stream: true, input: [{ role: "user", content: [{ type: "input_text", text: "hello" }] }], ...(scenario === "tool" ? { tools: [{ type: "function", name: "weather", parameters: { type: "object" } }] } : {}) };
+            : { model: "codex-subscription,fixture-model", stream: true, input: [{ role: "user", content: [{ type: "input_text", text: "hello" }] }], reasoning: { effort: "high", summary: "concise" }, max_output_tokens: 512, ...(scenario === "tool" ? { tools: [{ type: "function", name: "weather", parameters: { type: "object" } }] } : {}) };
           const result = await server.app.inject({ method: "POST", url: endpoint, headers: { "user-agent": "codex_cli_rs/fixture",
             authorization: "Bearer spoof-client", "x-api-key": "spoof-client", host: authority }, payload });
           if (state !== "enabled") {
@@ -118,6 +118,19 @@ it("real createCcrServer: tarball activation, admin auth/guards, both endpoint t
             const body = JSON.parse(calls.at(-1).init.body);
             expect(body.store).toBe(false); expect(body.stream).toBe(true);
             if (scenario === "tool") expect(body.tools[0].name).toBe("weather");
+            // Codex non-regression: the shared openai-responses transformer now
+            // maps Chat max_tokens/max_completion_tokens to max_output_tokens,
+            // but the Codex finalizer must still strip output caps completely,
+            // and native Codex reasoning effort is preserved. (normalizeResponsesBody
+            // drops a native summary before the transformer runs — pre-existing.)
+            expect(body).not.toHaveProperty("max_output_tokens");
+            expect(body).not.toHaveProperty("max_completion_tokens");
+            expect(body).not.toHaveProperty("max_tokens");
+            if (endpoint === "/v1/responses") {
+              expect(body.reasoning).toMatchObject({ effort: "high" });
+            } else {
+              expect(body).not.toHaveProperty("reasoning_effort");
+            }
           }
         }
       }

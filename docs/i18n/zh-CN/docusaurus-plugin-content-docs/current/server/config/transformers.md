@@ -179,6 +179,15 @@ interface UnifiedMessage {
 
 使用 Chat Completions 时，将 `OpenAI` 放在请求转换链末尾。它将统一的 `reasoning` 转换为 `reasoning_effort`，并移除原对象。客户端显式指定的 Chat 档位优先。关闭思考映射为 `none`，仅开启思考而未指定档位或预算时使用 `medium`，CCR 的 `max` 映射为 `xhigh`。各模型支持的档位有所不同。后面的 `amd` 等声明接管思考映射的适配器会接手转换；`maxtoken`、`sampling` 等普通请求转换器拿到的是已规范化的请求体。在 `/v1/chat/completions` 上，仅配置 `["OpenAI"]` 的供应商处于透传模式，原生 Chat 请求体原样转发。
 
+### openai-responses
+
+面向 OpenAI Responses API（`/v1/responses`）。除把消息、工具与工具结果转换为 Responses 的 `input` 项外，还会把 Responses 不接受的 Chat 字段做映射：
+
+- 顶层 `reasoning_effort` 写入 `reasoning.effort`（原值透传，含 `none`）并删除顶层字段。显式 `reasoning` 对象保留其 `effort` 与 `summary`（默认 `auto`）；仅当 `effort` 缺失时才用 `reasoning_effort` 补齐。
+- `max_tokens` 与 `max_completion_tokens` 映射为 `max_output_tokens`（显式 `max_output_tokens` 优先；两个 Chat 字段同时存在时取 `max_completion_tokens`），并移除两个 Chat 字段。
+
+对 `gpt-6.3-astra` 这类模型，请配合官方 Responses 端点（`https://api.openai.com/v1/responses`）使用：这类模型在 Chat Completions 上**即使不传 `reasoning_effort` 也拒绝函数工具**（报错 "function tools conflict with the default 'reasoning_effort' in Chat Completions"）。调用方原请求不会被改动，后续回退到 Chat 供应商的尝试仍能看到原始的 `reasoning_effort` 与 `max_completion_tokens`。经 Codex 插件接入的订阅供应商不受影响：插件最终处理会丢弃输出上限（`max_output_tokens`）并保留其自身的推理字段处理。
+
 ### amd
 
 专门用于 AMD Radeon Cloud 的 OpenAI 兼容 chat completions 端点：

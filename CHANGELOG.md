@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+### English
+
+- The `openai-responses` transformer now translates Chat-style request fields that the Responses API rejects, so models like `gpt-6.3-astra` (which refuse function tools on Chat Completions even without `reasoning_effort`) can be used through `https://api.openai.com/v1/responses`: top-level `reasoning_effort` is folded into `reasoning.effort` (verbatim, including `none`; an explicit `reasoning` object's `effort` wins and its `summary` is kept, defaulting to `auto`) and removed from the top level, and `max_tokens` / `max_completion_tokens` are mapped to `max_output_tokens` (`max_output_tokens` wins when already present; `max_completion_tokens` beats `max_tokens`), so the caller's output budget is no longer silently dropped and `max_completion_tokens` no longer leaks upstream. The caller's request is only read, so fallback attempts to Chat providers still see `reasoning_effort` and `max_completion_tokens`; native `/v1/responses` passthrough and Codex subscription providers (whose finalizer strips output caps) are unchanged.
+
+### 中文
+
+- `openai-responses` 转换器现在会翻译 Responses API 不接受的 Chat 请求字段，使 `gpt-6.3-astra` 这类模型（在 Chat Completions 上即使不带 `reasoning_effort` 也拒绝函数工具）可以通过 `https://api.openai.com/v1/responses` 正常调用：顶层 `reasoning_effort` 写入 `reasoning.effort`（原值透传，含 `none`；显式 `reasoning` 对象自身的 `effort` 优先、`summary` 保留，缺省为 `auto`）并删除顶层字段；`max_tokens` / `max_completion_tokens` 映射为 `max_output_tokens`（已存在 `max_output_tokens` 时以其为准；`max_completion_tokens` 优先于 `max_tokens`），既不再静默丢掉调用方的输出上限，也不再让 `max_completion_tokens` 泄漏到上游。原请求对象不会被改动，回退到 Chat 供应商的尝试仍能看到 `reasoning_effort` 与 `max_completion_tokens`；原生 `/v1/responses` 透传与 Codex 订阅供应商（其最终处理会丢弃输出上限）行为不变。
+
 ## [2.3.2464] - 2026-12-29
 
 ### English

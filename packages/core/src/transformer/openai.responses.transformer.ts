@@ -196,16 +196,54 @@ export class OpenAIResponsesTransformer implements Transformer {
       else delete request.stream_options;
     }
     delete request.temperature;
+
+    // Responses API field names. Chat clients carry the output budget as
+    // max_tokens (legacy Chat / Anthropic-derived unified requests) or
+    // max_completion_tokens (current Chat); the Responses API only accepts
+    // max_output_tokens. Deleting max_tokens silently dropped the caller's
+    // budget, and a leftover max_completion_tokens is rejected upstream as an
+    // unknown parameter. An explicit native max_output_tokens always wins,
+    // then Chat's current max_completion_tokens over legacy max_tokens.
+    const nativeMaxOutput = (request as any).max_output_tokens;
+    if (typeof nativeMaxOutput !== "number") {
+      const chatCap = [(request as any).max_completion_tokens, request.max_tokens].find(
+        (value): value is number =>
+          typeof value === "number" && Number.isFinite(value) && value > 0
+      );
+      if (chatCap !== undefined) {
+        (request as any).max_output_tokens = chatCap;
+      }
+    }
     delete request.max_tokens;
+    delete (request as any).max_completion_tokens;
 
     // Handle reasoning parameter — preserve the original summary level from Codex
     // instead of hardcoding "detailed". Codex may send "auto" or "concise" to
     // control reasoning summary verbosity, which affects auto-compact behavior.
+    //
+    // Chat clients express the effort as a top-level reasoning_effort string
+    // (Chat inbound requests arrive in the unified shape without it being
+    // normalized, and OpenAITransformer.transformRequestIn maps effort BACK to
+    // reasoning_effort for Chat upstreams). The Responses API only accepts
+    // reasoning.effort — official OpenAI Responses answers a top-level
+    // reasoning_effort with 400 "Unsupported parameter: 'reasoning_effort'".
+    // Fold it in, forwarded verbatim because the upstream owns the accepted
+    // vocabulary ("none", "minimal", "low", ...), and never override an
+    // explicit reasoning object's own effort. The original request object is
+    // only read, so fallback attempts see unmodified fields.
+    const rawChatEffort = (request as any).reasoning_effort;
+    const chatEffort =
+      typeof rawChatEffort === "string" && rawChatEffort.trim() !== ""
+        ? rawChatEffort.trim()
+        : undefined;
+    delete (request as any).reasoning_effort;
     if (request.reasoning) {
       (request as any).reasoning = {
-        effort: request.reasoning.effort,
+        effort: request.reasoning.effort ?? chatEffort,
         summary: request.reasoning.summary || "auto",
       };
+    } else if (chatEffort !== undefined) {
+      (request as any).reasoning = { effort: chatEffort };
     }
 
     const input: any[] = [];
