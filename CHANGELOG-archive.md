@@ -8,6 +8,7 @@ This document archives the older release summaries that fall outside the "latest
 
 | 版本 | 发布内容 |
 | --- | --- |
+| **v2.3.2454** | CCR 2.3.2454 与 CCR Desktop 0.1.17：Qoder 插件 0.3.9 在访问令牌锁存过期后自动做一次限速（30 秒）、单飞的 PAT 重交换，单次 401 不再锁死到重连/重启；路由保存失败时给出具体目标与原因（未知/已停用供应商、模型未列出、格式非法），不再泛化为「选项已失效」；用量表对仅部分记录口径可确认的桶显示带 * 的部分覆盖数值与悬停说明，替代整格破折号。 |
 | **v2.3.2453** | CCR 2.3.2453 与 CCR Desktop 0.1.16：修复 /v1/messages 与 /v1/responses 上显式 provider,model 请求被配置靠前的同名模型供应商劫持的问题——只有被点名供应商可规范化拼写，裸名与映射/项目/家族路由语义不变；桌面同步重建内嵌 runtime。 |
 | **v2.3.2452** | CCR Desktop 0.1.15 搭配 Qoder 插件 0.3.8，在额度页展示国际站和中国站的订阅、额外及专属模型积分，支持逐包显示余额和有效期。 |
 | **v2.3.2451** | CCR 2.3.2451 与 CCR Desktop 0.1.14：2450 的打包修正——npm 产物在升版前构建导致内嵌版本仍是 2449、更新检查永真；本版在升版后重建全部产物，功能与 2450 完全相同（阿里云 Token Plan 用量修复 + 桌面回退列表拖拽排序）。 |
@@ -101,6 +102,7 @@ This document archives the older release summaries that fall outside the "latest
 
 | Version | Release Details |
 | --- | --- |
+| **v2.3.2454** | CCR 2.3.2454 and CCR Desktop 0.1.17: Qoder plugin 0.3.9 self-heals an expired token latch with one throttled (30 s), single-flighted PAT re-exchange, so a single 401 no longer locks the provider until reconnect or restart. A failed routing save now names the exact target and reason (unknown or disabled provider, model not listed, invalid format) instead of a generic "no longer available". Usage tables show a marked partial-coverage figure with hover detail when only some records in a bucket have a confirmed input caliber, instead of a dash. |
 | **v2.3.2453** | CCR 2.3.2453 and CCR Desktop 0.1.16 fix a routing hijack on /v1/messages and /v1/responses: an explicit provider,model request is no longer re-owned by an earlier provider that merely re-exposes the same model id. Bare names, mapping, strict project mode and family precedence are unchanged; the desktop rebuilds its bundled runtime with the fix. |
 | **v2.3.2452** | CCR Desktop 0.1.15 with Qoder plugin 0.3.8 shows subscription, add-on and dedicated-model credit balances for both Qoder sites, with each package’s expiry. |
 | **v2.3.2451** | CCR 2.3.2451 and CCR Desktop 0.1.14: packaging correction for 2450 — its npm artifacts were built before the version bump, embedding the 2449 constant and making the update check report an update forever. All artifacts are rebuilt after the bump; functionality is identical to 2450 (Aliyun Token Plan quota fix + Desktop drag-to-reorder fallback lists). |
