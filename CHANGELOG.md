@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.3.2464] - 2026-12-29
+
+### English
+
+- The web console's Codex subscription card now offers the service tier selector that so far only existed in the desktop quota panel: Follow request / Standard / Fast is read once per visit, saved with an explicit PUT that echoes the applied tier; when a save's reply is lost (timeout/transport) the stored tier is verified once and reported truthfully — the applied tier with its toast, otherwise the previous value with the stable failure note; a first-ever browser login and a successful model sync read the tier for the fresh session; and an old gateway whose /service-tier answers 404 now gets an update hint instead of a silently hidden feature, while other failed reads still hide quietly and retry on the next visit (the desktop panel's in-place retry button stays desktop-only). The plugin-API error boundary of the web console now carries the HTTP status. This closes the web/desktop parity gap left by the desktop-only selector shipped in 2.3.2438.
+
+### 中文
+
+- 网页控制台的 Codex 订阅卡片现在提供此前只有桌面额度面板才有的服务层级选择器：每次访问读取一次「跟随请求 / 标准 / 快速（Fast）」，保存用显式 PUT 并以响应回显的档位为准；保存的响应丢失（超时/传输中断）时重读一次存储值并如实呈现——已应用则显示成功提示，未应用则保留原值并给出失败文案；首次浏览器登录与「同步模型」成功后为当前会话补读档位；读取失败或网关/插件版本过旧（/service-tier 返回 404）时显示更新提示而非直接隐藏，其余读取失败仍安静隐藏、下次访问自动重试（桌面面板的就地「重新读取」按钮网页卡片不提供）。插件 API 错误边界（网页控制台共享）现在附带 HTTP 状态码。由此补齐 2.3.2438 只做桌面一侧留下的网页/桌面功能差距。
+
 ## [2.3.2463] - 2026-12-29
 
 ### English
@@ -9,14 +19,6 @@
 ### 中文
 
 - Kimi Coding Plan 配额现在区分只有 5 小时 + 30 天的老套餐和带 7 天限额的新套餐，不再把所有响应硬套进 5h + 7d。老套餐返回 `usages.limit_5h` 与 `usages.limit_month_total` / `limit_month_code`，没有 7 天字段；此前 CCR 既不解析 30 天用量，又把顶层遗留的 `usage` 对象误当成 7 天额度。现在适配器按 `limits[]` 声明的窗口时长匹配窗口，优先取 `detail` 精确数值，缺失时用 `usages.*.used_ratio` / `reset_time` 补齐（按 limit=100 的百分比刻度、不做任何提前舍入，所有可表示的小于 1 的比值——0.99996 到 0.99999999999——都严格低于上限，只有比值 ≥ 1 才触顶），后备键之间按完整度取候选（只有上限的占位项不会遮挡可用的真实用量），负数一律视为缺失数据（不再伪造 0% 用量或负数额度），且顶层无周期信息的遗留 `usage` 对象不再归入任何套餐窗口：Kimi 已在个人套餐（新老皆然）中整体取消周限额，只有上游返回明确的周窗口（`usages.limit_7d` / `limit_week` / `limit_weekly` / `limit_1w`，或 `limits[]` 中的 7 天项，例如企业席位）才会显示 7 天行。新套餐的明确周限额字段（`usages.limit_7d` / `limit_week` / `limit_weekly` / `limit_1w` 或 `limits[]` 中的 7 天项）照常显示 7d。探测结果新增 `planWindows`（如 `["5h","30d"]` 或 `["5h","7d"]`），Core 管理 API、网页供应商卡片、桌面弹窗和桌面托盘统一据此过滤，未申报的窗口不会再被本地 token 统计或本地配置限额冒充展示。Kimi 配额请求改用共享的 `fetchJson` 请求封装（保留既有的 `Accept-Encoding: identity` 头与共享代理 dispatcher），并对令牌做 trim。路由与主动探测的额度耗尽判断统一走同一个感知 reset 过期的辅助函数：reset 已越过的窗口不再阻断路由或触发健康熔断，申报了套餐窗口的探测只让已申报的窗口参与耗尽判断（未申报槽位不会被本地 token 统计或镜像污染），未申报元数据的适配器保持既有 5h/7d 语义、也不会新增月度拦截（仅把预算镜像进月度字段不构成新的熔断闸门）；额度耗尽熔断在所有已申报窗口的 reset 都已越过时会在路由时直接解除——跨过重置边界后无需等待下一次周期探测即可恢复路由，独立的限流冷却与非配额故障不受影响。重启时，缺少窗口元数据的升级前 Kimi 缓存条目在能够按当前配置识别为 Kimi 时会被丢弃，而不会短暂复活伪造的 7 天额度；无法识别的条目按尽力而为保留，等下一次成功探测覆盖。额度缓存现在只落盘粗粒度的适配器类别标签——供应商端点 URL（可能内嵌凭据）不再写入其中。
-
-### English
-
-- The web console's Codex subscription card now offers the service tier selector that so far only existed in the desktop quota panel: Follow request / Standard / Fast is read once per visit, saved with an explicit PUT that echoes the applied tier; when a save's reply is lost (timeout/transport) the stored tier is verified once and reported truthfully — the applied tier with its toast, otherwise the previous value with the stable failure note; a first-ever browser login and a successful model sync read the tier for the fresh session; and an old gateway whose /service-tier answers 404 now gets an update hint instead of a silently hidden feature, while other failed reads still hide quietly and retry on the next visit (the desktop panel's in-place retry button stays desktop-only). The plugin-API error boundary of the web console now carries the HTTP status. This closes the web/desktop parity gap left by the desktop-only selector shipped in 2.3.2438.
-
-### 中文
-
-- 网页控制台的 Codex 订阅卡片现在提供此前只有桌面额度面板才有的服务层级选择器：每次访问读取一次「跟随请求 / 标准 / 快速（Fast）」，保存用显式 PUT 并以响应回显的档位为准；保存的响应丢失（超时/传输中断）时重读一次存储值并如实呈现——已应用则显示成功提示，未应用则保留原值并给出失败文案；首次浏览器登录与「同步模型」成功后为当前会话补读档位；读取失败或网关/插件版本过旧（/service-tier 返回 404）时显示更新提示而非直接隐藏，其余读取失败仍安静隐藏、下次访问自动重试（桌面面板的就地「重新读取」按钮网页卡片不提供）。插件 API 错误边界（网页控制台共享）现在附带 HTTP 状态码。由此补齐 2.3.2438 只做桌面一侧留下的网页/桌面功能差距。
 
 ## [2.3.2462] - 2026-12-28
 
