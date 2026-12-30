@@ -4,11 +4,12 @@
 
 ### English
 
-- The `openai-responses` transformer now translates Chat-style request fields that the Responses API rejects, so models like `gpt-6.3-astra` (which refuse function tools on Chat Completions even without `reasoning_effort`) can be used through `https://api.openai.com/v1/responses`: top-level `reasoning_effort` is folded into `reasoning.effort` (verbatim, including `none`; an explicit `reasoning` object's `effort` wins and its `summary` is kept, defaulting to `auto`) and removed from the top level, and `max_tokens` / `max_completion_tokens` are mapped to `max_output_tokens` (`max_output_tokens` wins when already present; `max_completion_tokens` beats `max_tokens`), so the caller's output budget is no longer silently dropped and `max_completion_tokens` no longer leaks upstream. The caller's request is only read, so fallback attempts to Chat providers still see `reasoning_effort` and `max_completion_tokens`; native `/v1/responses` passthrough and Codex subscription providers (whose finalizer strips output caps) are unchanged.
+- On official OpenAI Responses targets (`https://api.openai.com/v1/responses` — exact `api.openai.com` host over `https` with no credentials/default port and path `/v1/responses`), the `openai-responses` transformer now translates Chat-style request fields that official Responses rejects, so models like `gpt-6.3-astra` (which refuse function tools on Chat Completions even without `reasoning_effort`) can be used via `https://api.openai.com/v1/responses`: top-level `reasoning_effort` is folded into `reasoning.effort` (trimmed, otherwise verbatim including `none`; blank/non-string values ignored) and removed; `reasoning.enabled: false` maps to `effort: "none"` and is never re-enabled by `reasoning_effort`; a non-blank explicit `reasoning.effort` wins over `reasoning_effort` and `summary` is kept (default `auto`) when a `reasoning` object exists; `max_tokens` / `max_completion_tokens` map to `max_output_tokens` with precedence valid native `max_output_tokens` > `max_completion_tokens` > `max_tokens` (only finite numbers > 0; invalid native values never shadow valid Chat caps). The caller's request is only read, so fallback attempts to Chat providers still see `reasoning_effort` and `max_completion_tokens`. Non-official upstreams (Codex `chatgpt.com`, Grok, third-party Responses relays, lookalike hosts) keep their exact pre-existing `openai-responses` behaviour. Pre-existing native `/v1/responses` inbound normalization/bypass limitations in `routes.ts` (dropping `summary`, bypass skipping conversion) are unchanged and out of scope here; Chat `/v1/chat/completions` and `/v1/messages` clients are fully covered.
 
 ### 中文
 
-- `openai-responses` 转换器现在会翻译 Responses API 不接受的 Chat 请求字段，使 `gpt-6.3-astra` 这类模型（在 Chat Completions 上即使不带 `reasoning_effort` 也拒绝函数工具）可以通过 `https://api.openai.com/v1/responses` 正常调用：顶层 `reasoning_effort` 写入 `reasoning.effort`（原值透传，含 `none`；显式 `reasoning` 对象自身的 `effort` 优先、`summary` 保留，缺省为 `auto`）并删除顶层字段；`max_tokens` / `max_completion_tokens` 映射为 `max_output_tokens`（已存在 `max_output_tokens` 时以其为准；`max_completion_tokens` 优先于 `max_tokens`），既不再静默丢掉调用方的输出上限，也不再让 `max_completion_tokens` 泄漏到上游。原请求对象不会被改动，回退到 Chat 供应商的尝试仍能看到 `reasoning_effort` 与 `max_completion_tokens`；原生 `/v1/responses` 透传与 Codex 订阅供应商（其最终处理会丢弃输出上限）行为不变。
+- 在官方 OpenAI Responses 目标（`https://api.openai.com/v1/responses`——精确 `api.openai.com` 主机、`https`、无凭据/默认端口、路径 `/v1/responses`）上，`openai-responses` 转换器现在会翻译官方 Responses 不接受的 Chat 请求字段，使 `gpt-6.3-astra` 这类模型（在 Chat Completions 上即使不带 `reasoning_effort` 也拒绝函数工具）可通过 `https://api.openai.com/v1/responses` 正常调用：顶层 `reasoning_effort` 写入 `reasoning.effort`（去首尾空白后原值透传，含 `none`；空白/非字符串忽略）并删除；`reasoning.enabled: false` 映射为 `effort: "none"`，不会被 `reasoning_effort` 重新开启；非空显式 `reasoning.effort` 优先于 `reasoning_effort`，有 `reasoning` 对象时 `summary` 保留（缺省 `auto`）；`max_tokens` / `max_completion_tokens` 映射为 `max_output_tokens`，优先级为合法原生 `max_output_tokens` > `max_completion_tokens` > `max_tokens`（仅有限数值且大于 0，非法原生值不遮挡有效 Chat 上限）。调用方原请求不会被改动，回退到 Chat 供应商的尝试仍能看到 `reasoning_effort` 与 `max_completion_tokens`。非官方上游（Codex `chatgpt.com`、Grok、第三方 Responses 中转、相似域名）保持原有 `openai-responses` 行为逐字不变。`routes.ts` 中原生 `/v1/responses` 入站既有的归一化/bypass 限制（丢 `summary`、bypass 跳过转换）不在本次范围内、行为不变；Chat `/v1/chat/completions` 与 `/v1/messages` 入口已完整覆盖。
+
 
 ## [2.3.2464] - 2026-12-29
 
@@ -259,121 +260,5 @@ CCR 2.3.2447 和 Qoder 插件 0.3.6 将 Qoder 订阅卡片的模型显示改为�
 
 ### English
 
-CCR 2.3.2446 and Gemini OAuth 1.0.15 normalize missing image MIME types across Anthropic tool-result and user images, Gemini inline/file data, and the OAuth plugin. Gemini requests no longer lose inlineData.mime_type or emit data:undefined image URLs. The web console now reports a successful configuration save followed by a Desktop-managed restart as a warning with instructions to restart from CCR Desktop, instead of a misleading save failure.
 
-### 中文
-
-CCR 2.3.2446 和 Gemini OAuth 插件 1.0.15 为 Anthropic 工具结果与用户图片、Gemini inline/file 数据以及 OAuth 插件统一补齐缺失的图片 MIME 类型。Gemini 请求不再丢失 inlineData.mime_type，也不再生成 data:undefined 图片链接。网页控制台在配置已保存、但网关由 CCR Desktop 托管而无法通过网页重启时，改为显示警告并引导到桌面端重启，不再误报配置保存失败。
-
-## [2.3.2445] - 2026-11-30
-
-### English
-
-CCR Desktop 0.1.9 adds a per-provider enable/disable switch to the control center's provider cards. Toggling writes only the `enabled` field and re-reads the configuration to verify, managed (plugin-owned) providers keep the switch disabled with a hint to manage them from the plugin card, and a failed toggle rolls the switch back with the error shown on the card.
-
-### 中文
-
-CCR Desktop 0.1.9 为控制中心的供应商卡片新增独立的启用/停用开关。切换只写入 `enabled` 字段并回读配置校验；托管（插件自管）供应商的开关保持禁用并提示到插件卡片管理；切换失败时开关回滚并在卡片上显示错误。
-
-## [2.3.2444] - 2026-11-30
-
-### English
-
-CCR Desktop 0.1.8 uses the web console’s Deep Nebula light theme in the control center, menu bar panel, and connection help. Usage charts use blue bars, quota meters stay red at high usage, and keyboard focus remains visible on the selected tab.
-
-### 中文
-
-CCR Desktop 0.1.8 将网页控制台的 Deep Nebula 浅色主题应用到桌面控制中心、菜单栏弹窗和连接帮助页。用量图表使用蓝色柱条，高用量额度条保留红色提示，选中标签页的键盘焦点清晰可见。
-
-## [2.3.2443] - 2026-11-28
-
-### English
-
-CCR Desktop 0.1.7 adds LiteLLM per-key budget and CNY support. A LiteLLM relay provider can be configured to report the budget and spend of its own API key rather than only the user budget, and the quota display currency is configurable (CNY or USD), shown in the configured currency on the provider quota cards in the web console and the desktop control center. Windows x64 Desktop 0.1.7 is available as a signed update to 0.1.6.
-
-### 中文
-
-CCR Desktop 0.1.7 新增 LiteLLM 按 key 预算与人民币支持。LiteLLM 中转供应商可配置为上报所设 API key 自身的预算与已用额度，而不再只有用户预算；额度显示币种可配置（人民币或美元），网页控制台与桌面控制中心的供应商额度卡片按所选币种显示金额。Windows x64 桌面客户端 0.1.7 提供从 0.1.6 升级的签名更新。
-
-## [2.3.2442] - 2026-11-27
-
-### English
-
-CCR Desktop 0.1.6 adds searchable provider/model choices for routes and fallbacks, searchable transformer names, and usage filters for client, provider and model. Daily usage bars fit the window width. Switching windows preserves the current provider draft.
-
-### 中文
-
-CCR Desktop 0.1.6 支持搜索路由目标和回退模型、按名称查找转换器，以及按客户端、供应商和模型组合筛选用量。每日用量柱状图随窗口宽度换行。切换窗口时保留正在编辑的供应商配置。
-
-## [2.3.2441] - 2026-11-27
-
-### English
-
-CCR Desktop 0.1.5 and the Codex 1.0.17 plugin add a confirmed usage reset on the Codex subscription card. The desktop usage panel recovers historical totals and daily charts and keeps the horizontal scroll control visible for call records. Web usage charts support daily and model views, calendar-day filters, and model rankings of up to 50 entries.
-
-### 中文
-
-CCR Desktop 0.1.5 和 Codex 插件 1.0.17 支持在 Codex 订阅卡片确认重置用量。桌面用量面板恢复历史汇总与每日图表，调用记录支持浮动横向滚动条。网页用量页支持每日与按模型切换、自然日筛选，以及最多 50 项的模型排行。
-
-## [2.3.2440] - 2026-11-27
-
-### English
-
-Windows x64 Desktop 0.1.4 is available as a signed update to 0.1.3. Open Settings to check for the update, then choose Update now.
-
-### 中文
-
-Windows x64 桌面客户端 0.1.4 提供从 0.1.3 升级的签名更新。在设置里检查更新后，点击「立即更新」即可安装。
-
-## [2.3.2439] - 2026-11-27
-
-### English
-
-CCR Desktop 0.1.3 for Windows x64 adds signed updates. Install this first version manually. The control center can then check for a later version and offer to download and install it.
-
-### 中文
-
-Windows x64 版 CCR Desktop 0.1.3 新增签名更新。首次需要手动安装，之后控制中心可检查新版，并提示下载安装。
-
-## [2.3.2438] - 2026-11-26
-
-### English
-
-CCR Desktop 0.1.2 and the Codex 1.0.16 plugin add a service tier selector to the Codex subscription card. Follow Request is the default. Select Fast to send `priority` on subsequent subscription requests, or Standard to use the upstream default.
-
-### 中文
-
-CCR Desktop 0.1.2 和 Codex 插件 1.0.16 在 Codex 订阅卡片新增服务层级选择。默认跟随请求，选择「快速（Fast）」后，后续订阅请求会发送 `priority`。选择「标准」可使用上游默认层级。
-
-## [2.3.2437] - 2026-11-26
-
-### English
-
-- CCR Desktop adds a Windows x64 installer, launch at login, general settings, provider and plugin management, project search, and automatic usage refresh. This release also updates quota reporting, usage accounting, and Gemini and Codex request handling.
-- The desktop usage tab refreshes every 30 seconds while open. The charts support weekly and all-time views, and the call records retain their horizontal scroll position across refreshes.
-- Quota reporting covers Step Plan, LiteLLM relay budgets, and the Volcengine monthly window. The web settings form preserves stored Coding Plan credentials on unrelated saves.
-- Family routing skips Agy for tool requests on the Anthropic and Chat paths. Explicit Agy requests can still use caller-provided tools.
-
-### 中文
-
-- CCR Desktop 新增 Windows x64 安装包、登录启动、通用设置、供应商与插件管理、项目搜索及用量自动刷新。本版也更新了额度展示、用量统计和 Gemini、Codex 的请求处理。
-- 用量页打开时每 30 秒刷新。图表支持最近七天和全部历史，调用记录刷新后保留横向滚动位置。
-- 额度展示涵盖 Step Plan、LiteLLM 中转用户预算和火山月度窗口。网页端保存其他配置时保留已有的 Coding Plan 凭据。
-- Anthropic 和 Chat 的家族路由会为带工具的请求跳过 Agy。显式选择 Agy 时仍可使用调用方提供的工具。
-
-## [2.3.2436] - 2026-11-24
-
-### Added
-
-- **Tool calling for the Agy ACP provider** (`@wengine-ai/ccr-provider-gemini-agy-acp` 0.2.0): a request that declares tools used to be rejected with `400 agy_unsupported_request`, so a caller routed to Agy for tool use fell back to another provider for that turn. It is now served. The plugin publishes the caller's tools to the agent through an MCP server bound to `127.0.0.1` (ephemeral port, random bearer token compared with `timingSafeEqual`, 1 MiB body / 64 tools / 64 KiB per schema caps); the agent raises a call, the caller receives it as `tool_calls`, and a follow-up request carrying the caller's results resumes the **same** ACP turn instead of starting a new conversation. The agent never executes anything — every tool result is one the caller returned, and a missing answer is reported back as an error rather than hanging the turn. The bridge descriptor, its token and the tool schemas travel only to the agent subprocess through `session/new`, never into a caller response, usage record or log. A tool set the agent cannot serve is an explicit `400` naming the reasons rather than a silent answer. Parked calls are keyed per caller (a resume only resumes the bridge whose parked calls are exactly the ones it answers, a strict bijection), any other turn avoids a worker holding a live parked call, and the default worker count is 2 because a parked call holds its worker warm. Tool requests are skipped for a family's text-only Agy candidate without booking an attempt or penalising health, so a tool request still reaches the family's capable providers.
-- **Agy provider chain**: the management card drives the full opt-in flow (connect / disconnect / model sync / per-model hide) over loopback-only admin routes, with a non-reversible credential fingerprint instead of any key material; agy is auto-installed on first use when enabled (pinned vendor manifest, HTTPS-only, SHA-512 verified, payload allowlist), and installing never enables the provider — Connect stays the only enabling action. Google-account (OAuth personal) login is verified with a real bounded ACP handshake rather than `--version` alone, and the account email shown on the card comes exclusively from that handshake.
-
-### Fixed
-
-- **A stable upstream code survives a Chat stream error in the usage row.** A provider that reports a code-shaped error inside an HTTP 200 stream lost it, recording only `Chat stream returned an error`. The code is now kept; free-form upstream prose still is not, so usage rows and health messages never echo upstream text.
-- **Usage accounting for Chat completions**: the final outcome is attributed to the provider that actually served it (including after failover), rejected and incomplete completions are recorded instead of silently dropped, and a terminal upstream 400 is booked once without a health penalty.
-- **Codex rejection of streaming Chat requests that ask for token usage**: the Chat-only `include_usage` field is removed when converting to Responses.
-- **Family routing with an empty default** resolves through its configured fallbacks instead of returning `404 provider_not_found` before reaching them.
-- **Legacy Chat function calling** (`functions` / `function_call`) is recognised when deciding whether a route can serve a request.
-
-## [2.3.2435] - 2026-11-23
+[Showing lines 1-261 of 380 (50.0KB limit). Use offset=262 to continue.]

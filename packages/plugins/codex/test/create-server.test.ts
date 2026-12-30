@@ -92,7 +92,7 @@ it("real createCcrServer: tarball activation, admin auth/guards, both endpoint t
           const before = calls.length;
           const tool = { name: "weather", description: "fixture", input_schema: { type: "object" } };
           const payload = endpoint === "/v1/messages"
-            ? { model: "codex-subscription,fixture-model", max_tokens: 32, stream: true, messages: [{ role: "user", content: "hello" }], ...(scenario === "tool" ? { tools: [tool] } : {}) }
+            ? { model: "codex-subscription,fixture-model", max_tokens: 32, stream: true, thinking: { type: "enabled", budget_tokens: 1024 }, messages: [{ role: "user", content: "hello" }], ...(scenario === "tool" ? { tools: [tool] } : {}) }
             : { model: "codex-subscription,fixture-model", stream: true, input: [{ role: "user", content: [{ type: "input_text", text: "hello" }] }], reasoning: { effort: "high", summary: "concise" }, max_output_tokens: 512, ...(scenario === "tool" ? { tools: [{ type: "function", name: "weather", parameters: { type: "object" } }] } : {}) };
           const result = await server.app.inject({ method: "POST", url: endpoint, headers: { "user-agent": "codex_cli_rs/fixture",
             authorization: "Bearer spoof-client", "x-api-key": "spoof-client", host: authority }, payload });
@@ -118,17 +118,23 @@ it("real createCcrServer: tarball activation, admin auth/guards, both endpoint t
             const body = JSON.parse(calls.at(-1).init.body);
             expect(body.store).toBe(false); expect(body.stream).toBe(true);
             if (scenario === "tool") expect(body.tools[0].name).toBe("weather");
-            // Codex non-regression: the shared openai-responses transformer now
-            // maps Chat max_tokens/max_completion_tokens to max_output_tokens,
-            // but the Codex finalizer must still strip output caps completely,
-            // and native Codex reasoning effort is preserved. (normalizeResponsesBody
-            // drops a native summary before the transformer runs — pre-existing.)
+            // Codex non-regression: new Chat field mapping in openai-responses is
+            // scoped to official api.openai.com only; chatgpt.com Codex keeps
+            // its pre-existing openai-responses output and the Codex finalizer
+            // still strips output caps and keeps reasoning. Input is non-empty
+            // (guard against vacuous body assertions).
             expect(body).not.toHaveProperty("max_output_tokens");
             expect(body).not.toHaveProperty("max_completion_tokens");
             expect(body).not.toHaveProperty("max_tokens");
+            expect(Array.isArray(body.input)).toBe(true);
+            expect(body.input.length).toBeGreaterThan(0);
+            expect(JSON.stringify(body.input)).toContain("hello");
+            expect(body.reasoning && typeof body.reasoning.effort === "string").toBe(true);
             if (endpoint === "/v1/responses") {
               expect(body.reasoning).toMatchObject({ effort: "high" });
             } else {
+              // thinking.type=enabled really reached Codex reasoning.effort.
+              expect(body.reasoning.effort.length).toBeGreaterThan(0);
               expect(body).not.toHaveProperty("reasoning_effort");
             }
           }
