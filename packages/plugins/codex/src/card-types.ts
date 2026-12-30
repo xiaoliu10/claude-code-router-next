@@ -209,6 +209,24 @@ export function parseCodexMutation(value: unknown): CodexMutationView {
   return next;
 }
 
+/** Service tier applied to subscription turns: follow the request, force
+ * standard, or force the fast/priority lane. Mirrors the values the plugin's
+ * CodexServiceTierStore persists. */
+export type CodexServiceTierSetting = "follow" | "standard" | "priority";
+
+export const CODEX_SERVICE_TIERS: readonly CodexServiceTierSetting[] = ["follow", "standard", "priority"];
+
+/** Narrow an unknown value to a service tier the plugin accepts. */
+export function isCodexServiceTierSetting(value: unknown): value is CodexServiceTierSetting {
+  return typeof value === "string" && (CODEX_SERVICE_TIERS as readonly string[]).includes(value);
+}
+
+/** Fail-closed `{ tier }` reply guard shared by GET and PUT /service-tier. */
+export function parseCodexServiceTier(value: unknown): CodexServiceTierSetting | null {
+  const tier = (value as { tier?: unknown } | null | undefined)?.tier;
+  return isCodexServiceTierSetting(tier) ? tier : null;
+}
+
 /** Fail-closed reset-credit listing parser (null = no reset surface). */
 export function parseCodexResetCredits(value: unknown): CodexResetCreditsView | null {
   if (!isRecord(value)) return null;
