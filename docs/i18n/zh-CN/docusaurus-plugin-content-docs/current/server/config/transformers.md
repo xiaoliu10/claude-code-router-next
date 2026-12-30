@@ -179,6 +179,21 @@ interface UnifiedMessage {
 
 使用 Chat Completions 时，将 `OpenAI` 放在请求转换链末尾。它将统一的 `reasoning` 转换为 `reasoning_effort`，并移除原对象。客户端显式指定的 Chat 档位优先。关闭思考映射为 `none`，仅开启思考而未指定档位或预算时使用 `medium`，CCR 的 `max` 映射为 `xhigh`。各模型支持的档位有所不同。后面的 `amd` 等声明接管思考映射的适配器会接手转换；`maxtoken`、`sampling` 等普通请求转换器拿到的是已规范化的请求体。在 `/v1/chat/completions` 上，仅配置 `["OpenAI"]` 的供应商处于透传模式，原生 Chat 请求体原样转发。
 
+### openai-responses
+
+面向 OpenAI Responses API（`/v1/responses`）。除把消息、工具与工具结果转换为 Responses 的 `input` 项外，**仅当供应商目标为官方 OpenAI Responses**（精确主机 `api.openai.com`、`https`、默认端口、URL 不含凭据、路径为 `/v1/responses`）时才把 Responses 不接受的 Chat 字段做映射。其它上游（Codex `chatgpt.com`、Grok、第三方中转、`api.openai.com.evil.example` 这类相似域名、纯 http 地址）保持原有 `openai-responses` 行为不变。
+
+在官方目标上：
+
+- 顶层 `reasoning_effort` 写入 `reasoning.effort` 并删除顶层字段。非空字符串先去除首尾空白再按原值透传（含 `none`）；空白或非字符串值视为未提供。
+  - 有显式 `reasoning` 对象：非空字符串 `effort` 优先，否则回退到 `reasoning_effort`；`summary` 保留（缺省 `auto`）。`reasoning.enabled: false` 始终映射为 `effort: "none"`，不会被 `reasoning_effort` 重新开启推理。出站 `reasoning` 只含 Responses 字段（`effort`/`summary`），不带 `enabled`。
+  - 没有 `reasoning` 但有有效 `reasoning_effort`：输出 `reasoning: { effort }`。两者都没有时不凭空生成 `reasoning`。
+- 输出上限：在原生 `max_output_tokens`、`max_completion_tokens`、`max_tokens` 中按此顺序取第一个合法值（有限数值且大于 0）作为 `max_output_tokens`。非法的原生值（NaN/0/负数/非数值）不会遮挡有效的 Chat 上限；两个 Chat 上限字段在该目标上都会被移除，因此 `max_tokens` 不再被静默丢弃，`max_completion_tokens` 也不会泄漏到上游。
+
+对 `gpt-6.3-astra` 这类模型，请配合官方 Responses 端点（`https://api.openai.com/v1/responses`）使用：这类模型在 Chat Completions 上**即使不传 `reasoning_effort` 也拒绝函数工具**（报错 "function tools conflict with the default 'reasoning_effort' in Chat Completions"）。调用方原请求不会被改动，后续回退到 Chat 供应商的尝试仍能看到原始的 `reasoning_effort` 与 `max_completion_tokens`。
+
+> **原生 `/v1/responses` 入站的限制（main 上预存行为，本次映射未改动）：** 对 `/v1/responses` 请求，CCR 会在供应商转换器之前执行 `normalizeResponsesBody`，并且当供应商只配置 `openai-responses` 一个转换器时会走 bypass 跳过转换器。这条既有管线会丢弃原生 `summary`，把 `instructions` 改写为顶层 `system` 字符串（转换器实际执行时也不会将其转回 Responses 的 `instructions`）；在单转换器 bypass 路径（或 `input` 为字符串）下还会把归一化后的 Chat 形态字段而非原生 Responses 的 `input` 发给上游。应在 `routes.ts` 层单独修复；Chat（`/v1/chat/completions`）与 Anthropic Messages（`/v1/messages`）入口不经过该路径。
+
 ### amd
 
 专门用于 AMD Radeon Cloud 的 OpenAI 兼容 chat completions 端点：

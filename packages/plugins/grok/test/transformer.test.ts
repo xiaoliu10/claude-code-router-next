@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { GrokTransformer } from "../src/transformer";
+import { GROK_UPSTREAM } from "../src/protocol";
 import { createGrokEngine } from "../src/vendor/engine.mjs";
 import { completed, sse } from "./fixtures";
 import { OpenAIResponsesTransformer } from "../../../core/src/transformer/openai.responses.transformer";
@@ -96,5 +97,26 @@ describe("GrokTransformer Responses seam", () => {
     }
     const cancel = vi.fn(); const response = await transform.transformResponseOut(new Response(new ReadableStream({ cancel }), { headers: { "content-type": "text/event-stream" } }));
     await response.body!.cancel("fixture-disconnect"); expect(cancel).toHaveBeenCalledWith("fixture-disconnect");
+  });
+  it("chain non-regression: Chat field mapping applies ONLY to api.openai.com, never Grok", async () => {
+    const host = new OpenAIResponsesTransformer();
+    const base: any = { model: "grok-4", messages: [{ role: "user", content: "hi" }], reasoning_effort: "low", max_completion_tokens: 256, max_tokens: 128, reasoning: { effort: "medium" } };
+    const nonOfficial = (await host.transformRequestIn(structuredClone(base), { name: "grok-subscription", baseUrl: GROK_UPSTREAM } as any)) as any;
+    // Pre-existing openai-responses behaviour for non-official targets: only max_tokens removed, reasoning rebuilt.
+    expect(nonOfficial).not.toHaveProperty("max_tokens");
+    expect(nonOfficial).toHaveProperty("max_completion_tokens", 256);
+    expect(nonOfficial).toHaveProperty("reasoning_effort", "low");
+    expect(nonOfficial).not.toHaveProperty("max_output_tokens");
+    expect(nonOfficial.reasoning).toEqual({ effort: "medium", summary: "auto" });
+    const official = (await host.transformRequestIn(structuredClone(base), { name: "openAi", baseUrl: "https://api.openai.com/v1/responses" } as any)) as any;
+    expect(official.reasoning_effort).toBeUndefined();
+    expect(official.max_completion_tokens).toBeUndefined();
+    expect(official.max_output_tokens).toBe(256);
+    expect(official.reasoning).toEqual({ effort: "medium", summary: "auto" });
+    // Grok final transformer runs cleanly on the non-official output.
+    const viaGrok: any = await new GrokTransformer().transformRequestIn(nonOfficial, { name: "grok-subscription", baseUrl: GROK_UPSTREAM } as any, { req: { clientContext: { stableSessionId: "grok-chain-session" } } });
+    const out = viaGrok.body ?? viaGrok;
+    expect(Array.isArray(out.input)).toBe(true);
+    expect(out.input.length).toBeGreaterThan(0);
   });
 });

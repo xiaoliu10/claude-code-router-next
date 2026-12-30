@@ -178,6 +178,21 @@ Transforms requests to be compatible with Anthropic-style APIs:
 
 Use `OpenAI` as the final request transformer for Chat Completions. It maps unified `reasoning` to `reasoning_effort` and removes the nested object. An explicit Chat effort takes precedence. Disabled thinking maps to `none`, a bare enabled switch to `medium`, and CCR's `max` to `xhigh`. Supported tiers vary by model. A later reasoning-aware adapter such as `amd` takes over the mapping; other request transformers (e.g. `maxtoken`, `sampling`) receive the already-normalized body. On `/v1/chat/completions` a single-entry `["OpenAI"]` provider stays in passthrough mode, so native Chat bodies are forwarded verbatim.
 
+### openai-responses
+
+Targets the OpenAI Responses API (`/v1/responses`). Besides converting messages, tools and tool results into Responses `input` items, it maps Chat-style fields that the Responses API rejects **only when the provider target is official OpenAI Responses** — exact host `api.openai.com` over `https` (default port, no URL credentials) with path `/v1/responses`. Every other upstream (Codex `chatgpt.com`, Grok, third-party relays, lookalike hosts such as `api.openai.com.evil.example`, plain-http URLs) keeps the previous `openai-responses` behaviour unchanged.
+
+On the official target:
+
+- Top-level `reasoning_effort` is folded into `reasoning.effort` and removed from the top level. A non-blank string is trimmed and otherwise forwarded verbatim (including `none`); blank or non-string values are treated as missing.
+  - Explicit `reasoning` object: a non-blank string `effort` wins, otherwise it falls back to `reasoning_effort`; `summary` is kept (default `auto`). `reasoning.enabled: false` always maps to `effort: "none"` and is never re-enabled by `reasoning_effort`. The outbound `reasoning` object contains only Responses fields (`effort`/`summary`), never `enabled`.
+  - No `reasoning` object but a valid `reasoning_effort`: emits `reasoning: { effort }`. If both are absent, no `reasoning` is invented.
+- Output budget: the first valid (finite number > 0) among native `max_output_tokens`, `max_completion_tokens`, then `max_tokens` becomes `max_output_tokens`. An invalid native value (NaN/0/negative/non-number) never shadows a valid Chat cap. Both Chat keys are always removed on this target so `max_tokens` is no longer silently dropped and `max_completion_tokens` no longer leaks.
+
+Use this transformer with an official Responses endpoint (`https://api.openai.com/v1/responses`) for models such as `gpt-6.3-astra`, which refuse function tools on Chat Completions even with no `reasoning_effort` supplied ("function tools conflict with the default 'reasoning_effort' in Chat Completions"). The caller's request is only read, so later fallback attempts to Chat providers still see `reasoning_effort` and `max_completion_tokens`.
+
+> **Native `/v1/responses` inbound limitation (pre-existing on main, not changed by this mapping):** for `/v1/responses` requests CCR runs `normalizeResponsesBody` before provider transformers and may bypass transformers when the provider lists only `openai-responses`. That pre-existing pipeline drops native `summary` and moves `instructions` to a top-level `system` string (which the transformer does not convert into Responses `instructions` when it does run); on the single-transformer bypass path (or string `input`) it can also forward normalized Chat-style fields instead of native Responses `input`. Fix that separately in `routes.ts`; Chat (`/v1/chat/completions`) and Anthropic Messages (`/v1/messages`) clients do not go through it.
+
 ### amd
 
 Specialized transformer for AMD Radeon Cloud's OpenAI-compatible chat completions endpoint:

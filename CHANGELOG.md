@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+### English
+
+- On official OpenAI Responses targets (`https://api.openai.com/v1/responses` — exact `api.openai.com` host over `https` with no credentials/default port and path `/v1/responses`), the `openai-responses` transformer now translates Chat-style request fields that official Responses rejects, so models like `gpt-6.3-astra` (which refuse function tools on Chat Completions even without `reasoning_effort`) can be used via `https://api.openai.com/v1/responses`: top-level `reasoning_effort` is folded into `reasoning.effort` (trimmed, otherwise verbatim including `none`; blank/non-string values ignored) and removed; `reasoning.enabled: false` maps to `effort: "none"` and is never re-enabled by `reasoning_effort`; a non-blank explicit `reasoning.effort` wins over `reasoning_effort` and `summary` is kept (default `auto`) when a `reasoning` object exists; `max_tokens` / `max_completion_tokens` map to `max_output_tokens` with precedence valid native `max_output_tokens` > `max_completion_tokens` > `max_tokens` (only finite numbers > 0; invalid native values never shadow valid Chat caps). The caller's request is only read, so fallback attempts to Chat providers still see `reasoning_effort` and `max_completion_tokens`. Non-official upstreams (Codex `chatgpt.com`, Grok, third-party Responses relays, lookalike hosts) keep their exact pre-existing `openai-responses` behaviour. Pre-existing native `/v1/responses` inbound normalization/bypass limitations in `routes.ts` (dropping `summary`, moving `instructions` to a top-level `system` field that `transformRequestIn` does not convert, and single-transformer bypass skipping conversion) are unchanged and out of scope here; Chat `/v1/chat/completions` and `/v1/messages` clients are fully covered.
+
+### 中文
+
+- 在官方 OpenAI Responses 目标（`https://api.openai.com/v1/responses`——精确 `api.openai.com` 主机、`https`、无凭据/默认端口、路径 `/v1/responses`）上，`openai-responses` 转换器现在会翻译官方 Responses 不接受的 Chat 请求字段，使 `gpt-6.3-astra` 这类模型（在 Chat Completions 上即使不带 `reasoning_effort` 也拒绝函数工具）可通过 `https://api.openai.com/v1/responses` 正常调用：顶层 `reasoning_effort` 写入 `reasoning.effort`（去首尾空白后原值透传，含 `none`；空白/非字符串忽略）并删除；`reasoning.enabled: false` 映射为 `effort: "none"`，不会被 `reasoning_effort` 重新开启；非空显式 `reasoning.effort` 优先于 `reasoning_effort`，有 `reasoning` 对象时 `summary` 保留（缺省 `auto`）；`max_tokens` / `max_completion_tokens` 映射为 `max_output_tokens`，优先级为合法原生 `max_output_tokens` > `max_completion_tokens` > `max_tokens`（仅有限数值且大于 0，非法原生值不遮挡有效 Chat 上限）。调用方原请求不会被改动，回退到 Chat 供应商的尝试仍能看到 `reasoning_effort` 与 `max_completion_tokens`。非官方上游（Codex `chatgpt.com`、Grok、第三方 Responses 中转、相似域名）保持原有 `openai-responses` 行为逐字不变。`routes.ts` 中原生 `/v1/responses` 入站既有的归一化/bypass 限制（丢 `summary`、`instructions` 被改写为顶层 `system` 而 `transformRequestIn` 未将其转回、bypass 跳过转换）不在本次范围内、行为不变；Chat `/v1/chat/completions` 与 `/v1/messages` 入口已完整覆盖。
+
 ## [2.3.2464] - 2026-12-29
 
 ### English

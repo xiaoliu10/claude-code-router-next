@@ -1,6 +1,6 @@
 import { mergeUsageCapture } from "../ccr/usage-merge";
 import { captureInputUsage, startInputUsageCapture } from "../ccr/effective-input-usage";
-import { UnifiedChatRequest, MessageContent } from "@/types/llm";
+import { UnifiedChatRequest, MessageContent, LLMProvider } from "@/types/llm";
 import { Transformer } from "@/types/transformer";
 import {
   parseJsonText,
@@ -129,6 +129,27 @@ function looksLikeResponsesSSE(prefix: string): boolean {
   return false;
 }
 
+/**
+ * Whether the configured provider target is official OpenAI Responses.
+ * Only this exact target gets the new Chat-field mapping (reasoning_effort ->
+ * reasoning.effort and max_output_tokens synthesis); every other upstream
+ * keeps its pre-existing behaviour verbatim. Require https, exact hostname
+ * (no subdomain tricks, no credentials in URL) and the exact /v1/responses
+ * path so lookalike hosts and plain-http URLs never opt in.
+ */
+export function isOfficialOpenAIResponsesTarget(baseUrl: unknown): boolean {
+  if (typeof baseUrl !== "string" || !baseUrl.trim()) return false;
+  try {
+    const url = new URL(baseUrl.trim());
+    // URL() normalizes https :443 to an empty port; any explicit non-default port fails.
+    if (url.protocol !== "https:" || url.hostname !== "api.openai.com" || url.port !== "") return false;
+    if (url.username || url.password) return false;
+    return url.pathname.replace(/\/+$/, "") === "/v1/responses";
+  } catch {
+    return false;
+  }
+}
+
 export class OpenAIResponsesTransformer implements Transformer {
   name = "openai-responses";
   endPoint = "/v1/responses";
@@ -184,7 +205,8 @@ export class OpenAIResponsesTransformer implements Transformer {
   }
 
   async transformRequestIn(
-    request: UnifiedChatRequest
+    request: UnifiedChatRequest,
+    provider?: LLMProvider
   ): Promise<UnifiedChatRequest> {
     // Responses reports usage on completion. Keep Chat's usage-trailer option
     // on the caller request for downstream formatting and fallback attempts.
@@ -196,18 +218,70 @@ export class OpenAIResponsesTransformer implements Transformer {
       else delete request.stream_options;
     }
     delete request.temperature;
-    delete request.max_tokens;
 
-    // Handle reasoning parameter — preserve the original summary level from Codex
-    // instead of hardcoding "detailed". Codex may send "auto" or "concise" to
-    // control reasoning summary verbosity, which affects auto-compact behavior.
-    if (request.reasoning) {
-      (request as any).reasoning = {
-        effort: request.reasoning.effort,
-        summary: request.reasoning.summary || "auto",
-      };
+    // Chat-style reasoning_effort and token caps are translated ONLY for the
+    // official OpenAI Responses target (https://api.openai.com/v1/responses).
+    // Every other upstream keeps the exact pre-existing behaviour below:
+    // max_tokens deleted, other fields (incl. reasoning_effort,
+    // max_completion_tokens, max_output_tokens) left as they arrived, and
+    // reasoning.effort/summary mapped as before. So Codex/Grok/relay chains
+    // are byte-for-byte unchanged.
+    const isOfficialTarget = isOfficialOpenAIResponsesTarget(provider?.baseUrl);
+    if (!isOfficialTarget) {
+      delete request.max_tokens;
+      if (request.reasoning) {
+        (request as any).reasoning = {
+          effort: request.reasoning.effort,
+          summary: (request.reasoning as any).summary || "auto",
+        };
+      }
+    } else {
+      // Output budget: official Responses only accepts max_output_tokens.
+      // Precedence: valid native max_output_tokens > max_completion_tokens >
+      // max_tokens, among finite numbers > 0. An invalid native value
+      // (NaN/0/negative/string) can never shadow a valid Chat cap, and no
+      // Chat-only key is left behind. The original request is only read.
+      const isValidCap = (value: unknown): value is number =>
+        typeof value === "number" && Number.isFinite(value) && value > 0;
+      const chosenCap = [
+        (request as any).max_output_tokens,
+        (request as any).max_completion_tokens,
+        request.max_tokens,
+      ].find(isValidCap);
+      delete (request as any).max_output_tokens;
+      delete request.max_tokens;
+      delete (request as any).max_completion_tokens;
+      if (chosenCap !== undefined) {
+        (request as any).max_output_tokens = chosenCap;
+      }
+
+      // Chat clients express the effort as a top-level reasoning_effort string;
+      // official Responses only accepts reasoning.effort. Fold it in after
+      // trimming (value otherwise verbatim, including "none") and delete the
+      // top-level field. An explicit disable (enabled === false) always wins
+      // and maps to "none" — a Chat effort can never re-enable disabled
+      // thinking. Otherwise a non-blank string explicit reasoning.effort wins;
+      // blank/non-string effort falls back to chatEffort. A caller reasoning
+      // object keeps summary (default auto); a synthesized one has no summary.
+      const rawChatEffort = (request as any).reasoning_effort;
+      const chatEffort =
+        typeof rawChatEffort === "string" && rawChatEffort.trim() !== ""
+          ? rawChatEffort.trim()
+          : undefined;
+      delete (request as any).reasoning_effort;
+      if (request.reasoning) {
+        const explicitEffort =
+          typeof request.reasoning.effort === "string" && request.reasoning.effort.trim() !== ""
+            ? request.reasoning.effort
+            : undefined;
+        (request as any).reasoning = {
+          effort: request.reasoning.enabled === false ? "none" : (explicitEffort ?? chatEffort),
+          summary: (request.reasoning as any).summary || "auto",
+        };
+      } else if (chatEffort !== undefined) {
+        (request as any).reasoning = { effort: chatEffort };
+      }
     }
-
     const input: any[] = [];
 
     const systemMessages = request.messages.filter(
